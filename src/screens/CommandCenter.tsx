@@ -66,14 +66,34 @@ export function CommandCenter() {
     (search === '' || r.campaign.name.toLowerCase().includes(search.toLowerCase()) || r.channelName.toLowerCase().includes(search.toLowerCase())),
   )
 
+  // Revenue by CALENDAR day. Live source when connected (Aego truth: all users,
+  // all days); otherwise derived from cohort curves (cohort_date + age = day).
+  const calendarRevenue = useMemo(() => {
+    const map = new Map<string, number>()
+    if (ds.revenue_daily?.length) {
+      for (const r of ds.revenue_daily) map.set(r.date, r.revenue_usd)
+    } else {
+      for (const c of ds.cohorts) {
+        c.revenue_by_age.forEach((v, a) => {
+          const d = new Date(c.cohort_date + 'T00:00:00')
+          d.setDate(d.getDate() + a)
+          const key = d.toISOString().slice(0, 10)
+          map.set(key, (map.get(key) ?? 0) + v)
+        })
+      }
+    }
+    return map
+  }, [ds])
+
   // KPI aggregates: current 7d vs previous 7d
   const kpis = useMemo(() => {
     const spendCur = sumBy(ds.spend, (r) => (r.date >= isoDaysAgo(7) ? r.spend : 0))
     const spendPrev = sumBy(ds.spend, (r) => (r.date >= isoDaysAgo(14) && r.date < isoDaysAgo(7) ? r.spend : 0))
     const instCur = sumBy(ds.cohorts, (r) => (r.cohort_date >= isoDaysAgo(7) ? r.installs : 0))
     const instPrev = sumBy(ds.cohorts, (r) => (r.cohort_date >= isoDaysAgo(14) && r.cohort_date < isoDaysAgo(7) ? r.installs : 0))
-    const revCur = sumBy(ds.cohorts, (r) => (r.cohort_date >= isoDaysAgo(7) ? r.revenue_by_age.reduce((a, b) => a + b, 0) : 0))
-    const revPrev = sumBy(ds.cohorts, (r) => (r.cohort_date >= isoDaysAgo(14) && r.cohort_date < isoDaysAgo(7) ? r.revenue_by_age.reduce((a, b) => a + b, 0) : 0))
+    const revEntries = [...calendarRevenue.entries()]
+    const revCur = sumBy(revEntries, ([d, v]) => (d >= isoDaysAgo(7) ? v : 0))
+    const revPrev = sumBy(revEntries, ([d, v]) => (d >= isoDaysAgo(14) && d < isoDaysAgo(7) ? v : 0))
     const d1Weighted = (rows: typeof ds.cohorts) => {
       const el = rows.filter((r) => r.cohort_date < isoDaysAgo(1))
       const inst = sumBy(el, (r) => r.installs)
@@ -90,7 +110,7 @@ export function CommandCenter() {
     }
   }, [ds])
 
-  // Spend vs revenue daily trend (30d)
+  // Spend vs revenue daily trend (30d) — both axes on CALENDAR days
   const trendData = useMemo(() => {
     const byDate = new Map<string, { date: string; spend: number; revenue: number }>()
     for (const r of ds.spend) {
@@ -99,13 +119,14 @@ export function CommandCenter() {
       e.spend += r.spend
       byDate.set(r.date, e)
     }
-    for (const r of ds.cohorts) {
-      if (r.cohort_date < isoDaysAgo(30)) continue
-      const e = byDate.get(r.cohort_date)
-      if (e) e.revenue += r.revenue_by_age.reduce((a, b) => a + b, 0)
+    for (const [date, v] of calendarRevenue) {
+      if (date < isoDaysAgo(30) || date > isoDaysAgo(0)) continue
+      const e = byDate.get(date) ?? { date, spend: 0, revenue: 0 }
+      e.revenue += v
+      byDate.set(date, e)
     }
     return [...byDate.values()].sort((a, b) => a.date.localeCompare(b.date))
-  }, [ds])
+  }, [ds, calendarRevenue])
 
   const pendingRecs = app.recommendations.filter((r) => r.approval_status === 'proposed').slice(0, 3)
   const urgentAlerts = app.alerts.filter((a) => a.state !== 'resolved' && (a.severity === 'critical' || a.severity === 'high'))
@@ -162,7 +183,7 @@ export function CommandCenter() {
         <Kpi label="Spend (7d)" value={fmtMoney(kpis.spend.v)} delta={kpis.spend.d} hint="Total normalized spend across paid channels, last 7 days vs previous 7." />
         <Kpi label="Installs (7d)" value={fmtNum(kpis.installs.v)} delta={kpis.installs.d} hint="MMP-attributed installs (source of truth) — not network-reported." />
         <Kpi label="Blended CPI" value={fmtMoney(kpis.cpi.v, 2)} delta={kpis.cpi.d} invert hint="Spend ÷ attributed installs. Lower is better." />
-        <Kpi label="Net Revenue (7d)" value={fmtMoney(kpis.revenue.v)} delta={kpis.revenue.d} hint="Net of store fees, VAT and refunds, from the revenue backend." />
+        <Kpi label="Ad Revenue (7d)" value={fmtMoney(kpis.revenue.v)} delta={kpis.revenue.d} hint="Ad revenue by calendar day (all users, all cohorts) — matches your monetization dashboard. Attributed cohort revenue lives in Analytics." />
         <Kpi label="D1 Retention" value={fmtPct(kpis.d1.v)} delta={kpis.d1.d} deltaAbs hint="Point-in-time D1 across cohorts old enough to measure." />
       </div>
 
@@ -196,8 +217,8 @@ export function CommandCenter() {
         {/* Trend */}
         <Card className="p-4 lg:col-span-2">
           <SectionTitle
-            title="Spend vs Net Revenue"
-            hint="Daily normalized spend against same-day cohort net revenue (30 days). Revenue matures over time — recent days always look lower."
+            title="Spend vs Ad Revenue"
+            hint="Daily spend against same-calendar-day ad revenue across all users (30 days). This is cash-view, not cohort-view — cohort ROAS lives in Analytics."
           />
           <AreaTrend
             data={trendData}

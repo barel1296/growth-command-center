@@ -78,6 +78,10 @@ interface CreativeRow {
   launch_date: string
   status: string
 }
+interface RevenueDailyRow {
+  date: string
+  revenue_usd: number
+}
 export interface GeoRow {
   date: string
   country: string
@@ -105,6 +109,7 @@ export interface RealData {
   creatives: CreativeRow[]
   creativeSpend: CreativeSpendRow[]
   geo: GeoRow[]
+  revenueDaily: RevenueDailyRow[]
 }
 
 async function rest<T>(path: string): Promise<T> {
@@ -118,7 +123,7 @@ async function rest<T>(path: string): Promise<T> {
 
 export async function fetchRealData(): Promise<RealData | null> {
   try {
-    const [campaigns, spend, cohorts, syncs, attribution, campaignRevenue, creatives, creativeSpend, geo] = await Promise.all([
+    const [campaigns, spend, cohorts, syncs, attribution, campaignRevenue, creatives, creativeSpend, geo, revenueDaily] = await Promise.all([
       rest<CampaignRow[]>('gcc_dim_campaign?select=*&order=start_date.desc'),
       rest<SpendRow[]>('gcc_fact_spend_daily?select=*&order=date'),
       rest<CohortRow[]>('gcc_fact_cohort_daily?select=*&order=cohort_date'),
@@ -128,9 +133,10 @@ export async function fetchRealData(): Promise<RealData | null> {
       rest<CreativeRow[]>('gcc_dim_creative?select=*'),
       rest<CreativeSpendRow[]>('gcc_fact_spend_creative_daily?select=*&order=date'),
       rest<GeoRow[]>('gcc_fact_geo_daily?select=*&order=date'),
+      rest<RevenueDailyRow[]>('gcc_fact_revenue_daily?select=*&order=date'),
     ])
     if (campaigns.length === 0) return null
-    return { campaigns, spend, cohorts, syncs, attribution, campaignRevenue, creatives, creativeSpend, geo }
+    return { campaigns, spend, cohorts, syncs, attribution, campaignRevenue, creatives, creativeSpend, geo, revenueDaily }
   } catch {
     return null // offline / unreachable → simulation fallback
   }
@@ -361,6 +367,9 @@ export function applyRealData(sim: Dataset, real: RealData): Dataset {
     connectors,
     generated_at: now,
     geo_daily: real.geo.map((g) => ({ ...g, installs: Number(g.installs), revenue_usd: Number(g.revenue_usd) })),
+    // Calendar-day revenue truth (Aego) — used by KPIs/charts; cohort curves
+    // stay AppsFlyer-attributed for per-campaign ROAS.
+    revenue_daily: real.revenueDaily.map((r) => ({ date: r.date, revenue_usd: Number(r.revenue_usd) })),
   }
 }
 
