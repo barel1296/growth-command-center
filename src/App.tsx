@@ -5,6 +5,7 @@ import { Toasts } from './components/Toasts'
 import { ErrorState, Skeleton } from './components/ui'
 import { useApp } from './state/store'
 import { CommandCenter } from './screens/CommandCenter'
+import { Analytics } from './screens/Analytics'
 import { WarRoom } from './screens/WarRoom'
 import { FreshMonitor } from './screens/FreshMonitor'
 import { CampaignDoctor } from './screens/CampaignDoctor'
@@ -54,6 +55,7 @@ export default function App() {
       ) : (
         <Routes>
           <Route path="/" element={<CommandCenter />} />
+          <Route path="/analytics" element={<Analytics />} />
           <Route path="/war-room" element={<WarRoom />} />
           <Route path="/war-room/:alertId" element={<WarRoom />} />
           <Route path="/fresh" element={<FreshMonitor />} />

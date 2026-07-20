@@ -2,7 +2,7 @@
 // bell, mobile drawer nav. Role switching demonstrates RBAC across the app.
 import { clsx } from 'clsx'
 import {
-  Activity, AlertTriangle, Bell, BookOpenCheck, BrainCircuit, ClipboardList,
+  Activity, AlertTriangle, BarChart3, Bell, BookOpenCheck, BrainCircuit, ClipboardList,
   Database, Flame, LayoutDashboard, Menu, Palette, Rocket, Settings2,
   Sparkles, Stethoscope, X,
 } from 'lucide-react'
@@ -14,6 +14,7 @@ import { Avatar } from './ui'
 
 const NAV = [
   { to: '/', label: 'Command Center', icon: LayoutDashboard, end: true },
+  { to: '/analytics', label: 'Analytics', icon: BarChart3 },
   { to: '/war-room', label: 'War Room', icon: Flame },
   { to: '/fresh', label: 'Fresh Campaigns', icon: Rocket },
   { to: '/doctor', label: 'Campaign Doctor', icon: Stethoscope },

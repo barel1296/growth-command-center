@@ -1,0 +1,416 @@
+// Analytics layer: deep exploration over the canonical facts — cohort table
+// with heat-map, retention curves, metric trends, revenue-per-install /
+// payback curve, and campaign/creative breakdowns. Everything derives from
+// the same certified facts the decision engine reads (real data when the
+// live connection is up, simulation otherwise).
+import { clsx } from 'clsx'
+import { BarChart3 } from 'lucide-react'
+import { useMemo, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
+import { TrendChart } from '@/components/charts'
+import { Column, DataTable } from '@/components/DataTable'
+import { Card, EmptyState, HelpTip, SectionTitle, Select, Tabs } from '@/components/ui'
+import { computeCreativeMetrics } from '@/domain/metrics/compute'
+import type { FactCohort } from '@/domain/types'
+import { daysBetween, fmtMoney, fmtNum, fmtPct, fmtX, isoDaysAgo } from '@/lib/format'
+import { useApp } from '@/state/store'
+
+type Window = '7' | '14' | '30' | '60'
+type TrendMetric = 'installs' | 'spend' | 'cpi' | 'd1' | 'revenue' | 'roas'
+
+const TREND_LABELS: Record<TrendMetric, string> = {
+  installs: 'Installs / day',
+  spend: 'Spend / day',
+  cpi: 'CPI / day',
+  d1: 'D1 retention / cohort',
+  revenue: 'Observed net revenue / cohort',
+  roas: 'Observed ROAS / cohort',
+}
+
+const sum = (a: number[]) => a.reduce((x, y) => x + y, 0)
+const safe = (a: number, b: number) => (b > 0 ? a / b : 0)
+
+export function Analytics() {
+  const app = useApp()
+  const navigate = useNavigate()
+  const ds = app.dataset!
+  const [windowDays, setWindowDays] = useState<Window>('30')
+  const [campaignFilter, setCampaignFilter] = useState('all')
+  const [trendMetric, setTrendMetric] = useState<TrendMetric>('installs')
+  const [breakdownTab, setBreakdownTab] = useState<'campaign' | 'creative'>('campaign')
+
+  const productCampaigns = ds.campaigns.filter((c) => c.product_id === app.productId)
+  const cutoff = isoDaysAgo(Number(windowDays))
+  const selectedIds = campaignFilter === 'all'
+    ? new Set(productCampaigns.map((c) => c.campaign_id))
+    : new Set([campaignFilter])
+
+  const cohorts = useMemo(() =>
+    ds.cohorts.filter((c) => selectedIds.has(c.campaign_id) && c.cohort_date >= cutoff),
+    [ds, campaignFilter, windowDays])
+  const spendRows = useMemo(() =>
+    ds.spend.filter((r) => selectedIds.has(r.campaign_id) && r.date >= cutoff),
+    [ds, campaignFilter, windowDays])
+
+  // ── Per-cohort-date aggregation (the cohort table rows) ────────────────────
+  interface CohortRow {
+    date: string
+    age: number
+    installs: number
+    spend: number
+    cpi: number
+    d1: number | null
+    d3: number | null
+    d7: number | null
+    revenue: number
+    rpi: number
+    roas: number
+  }
+  const cohortTable: CohortRow[] = useMemo(() => {
+    const byDate = new Map<string, FactCohort[]>()
+    for (const c of cohorts) byDate.set(c.cohort_date, [...(byDate.get(c.cohort_date) ?? []), c])
+    const spendByDate = new Map<string, number>()
+    for (const r of spendRows) spendByDate.set(r.date, (spendByDate.get(r.date) ?? 0) + r.spend)
+    return [...byDate.entries()].map(([date, list]) => {
+      const installs = sum(list.map((c) => c.installs))
+      const spend = spendByDate.get(date) ?? 0
+      const age = daysBetween(date, isoDaysAgo(0))
+      const revenue = sum(list.map((c) => sum(c.revenue_by_age)))
+      return {
+        date,
+        age,
+        installs,
+        spend,
+        cpi: safe(spend, installs),
+        d1: age >= 1 ? safe(sum(list.map((c) => c.d1_retained)), installs) : null,
+        d3: age >= 3 ? safe(sum(list.map((c) => c.d3_retained)), installs) : null,
+        d7: age >= 7 ? safe(sum(list.map((c) => c.d7_retained)), installs) : null,
+        revenue,
+        rpi: safe(revenue, installs),
+        roas: spend > 0 ? revenue / spend : NaN,
+      }
+    }).sort((a, b) => b.date.localeCompare(a.date))
+  }, [cohorts, spendRows])
+
+  // ── Retention curve per campaign (D1/D3/D7, maturity-eligible) ─────────────
+  const retentionCurves = useMemo(() => {
+    const camps = campaignFilter === 'all'
+      ? productCampaigns.filter((c) => ds.cohorts.some((k) => k.campaign_id === c.campaign_id && k.cohort_date >= cutoff))
+      : productCampaigns.filter((c) => c.campaign_id === campaignFilter)
+    const points = [{ day: 'D0', key: 0 }, { day: 'D1', key: 1 }, { day: 'D3', key: 3 }, { day: 'D7', key: 7 }]
+    const data = points.map(({ day, key }) => {
+      const row: Record<string, string | number> = { date: day }
+      for (const c of camps.slice(0, 5)) {
+        const el = ds.cohorts.filter((k) =>
+          k.campaign_id === c.campaign_id && k.cohort_date >= cutoff &&
+          daysBetween(k.cohort_date, isoDaysAgo(0)) >= key)
+        const inst = sum(el.map((k) => k.installs))
+        const ret = key === 0 ? inst
+          : key === 1 ? sum(el.map((k) => k.d1_retained))
+          : key === 3 ? sum(el.map((k) => k.d3_retained))
+          : sum(el.map((k) => k.d7_retained))
+        row[c.campaign_id] = Number((safe(ret, inst) * 100).toFixed(1))
+      }
+      return row
+    })
+    const palette = ['#5e8dff', '#34d399', '#c084fc', '#fbbf24', '#f87171']
+    return {
+      data,
+      series: camps.slice(0, 5).map((c, i) => ({
+        key: c.campaign_id,
+        name: c.name.length > 26 ? c.name.slice(0, 25) + '…' : c.name,
+        color: palette[i % palette.length],
+      })),
+    }
+  }, [ds, campaignFilter, windowDays])
+
+  // ── Metric trend ───────────────────────────────────────────────────────────
+  const trendData = useMemo(() => {
+    const rows = [...cohortTable].sort((a, b) => a.date.localeCompare(b.date))
+    return rows.map((r) => ({
+      date: r.date,
+      value: trendMetric === 'installs' ? r.installs
+        : trendMetric === 'spend' ? Number(r.spend.toFixed(0))
+        : trendMetric === 'cpi' ? Number(r.cpi.toFixed(2))
+        : trendMetric === 'd1' ? (r.d1 !== null ? Number((r.d1 * 100).toFixed(1)) : null)
+        : trendMetric === 'revenue' ? Number(r.revenue.toFixed(0))
+        : isFinite(r.roas) ? Number(r.roas.toFixed(2)) : null,
+    }))
+  }, [cohortTable, trendMetric])
+
+  // ── Revenue-per-install curve by cohort age (payback view) ────────────────
+  const rpiCurve = useMemo(() => {
+    const maxAge = Math.min(30, Math.max(0, ...cohorts.map((c) => c.revenue_by_age.length - 1)))
+    const out: { date: string; rpi: number; cpi: number }[] = []
+    const totalSpend = sum(spendRows.map((r) => r.spend))
+    const totalInstalls = sum(cohorts.map((c) => c.installs))
+    const blendedCpi = safe(totalSpend, totalInstalls)
+    for (let a = 0; a <= maxAge; a++) {
+      const eligible = cohorts.filter((c) => daysBetween(c.cohort_date, isoDaysAgo(0)) >= a)
+      if (eligible.length === 0) break
+      const rev = sum(eligible.map((c) => sum(c.revenue_by_age.slice(0, a + 1))))
+      const inst = sum(eligible.map((c) => c.installs))
+      out.push({ date: `D${a}`, rpi: Number(safe(rev, inst).toFixed(3)), cpi: Number(blendedCpi.toFixed(3)) })
+    }
+    return out
+  }, [cohorts, spendRows])
+  const paybackDay = rpiCurve.find((p) => p.rpi >= p.cpi && p.cpi > 0)?.date ?? null
+
+  // ── Breakdown tables ───────────────────────────────────────────────────────
+  interface BreakRow {
+    id: string
+    name: string
+    sub: string
+    spend: number
+    installs: number
+    cpi: number
+    ctr: number
+    d1: number
+    revenue: number
+    roas: number
+  }
+  const campaignBreakdown: BreakRow[] = useMemo(() =>
+    productCampaigns.map((c) => {
+      const coh = ds.cohorts.filter((k) => k.campaign_id === c.campaign_id && k.cohort_date >= cutoff)
+      const sp = ds.spend.filter((r) => r.campaign_id === c.campaign_id && r.date >= cutoff)
+      const installs = sum(coh.map((k) => k.installs))
+      const spend = sum(sp.map((r) => r.spend))
+      const d1El = coh.filter((k) => daysBetween(k.cohort_date, isoDaysAgo(0)) >= 1)
+      const revenue = sum(coh.map((k) => sum(k.revenue_by_age)))
+      return {
+        id: c.campaign_id,
+        name: c.name,
+        sub: `${ds.channels.find((ch) => ch.channel_id === c.channel_id)?.name ?? c.channel_id} · ${c.geos.join(', ')}`,
+        spend,
+        installs,
+        cpi: safe(spend, installs),
+        ctr: safe(sum(sp.map((r) => r.clicks)), sum(sp.map((r) => r.impressions))),
+        d1: safe(sum(d1El.map((k) => k.d1_retained)), sum(d1El.map((k) => k.installs))),
+        revenue,
+        roas: spend > 0 ? revenue / spend : NaN,
+      }
+    }).filter((r) => r.installs > 0 || r.spend > 0),
+    [ds, windowDays])
+
+  const creativeBreakdown: BreakRow[] = useMemo(() =>
+    ds.creatives.map((cr) => {
+      const m = computeCreativeMetrics(ds, cr.creative_asset_id, app.config!.thresholds)
+      return {
+        id: cr.creative_asset_id,
+        name: cr.name,
+        sub: `${cr.concept} · fatigue ${m.fatigue}/100`,
+        spend: m.spend,
+        installs: m.installs,
+        cpi: m.cpi,
+        ctr: m.ctr,
+        d1: m.d1,
+        revenue: NaN, // revenue is attributed at campaign grain, not creative
+        roas: m.roas_d7,
+      }
+    }).filter((r) => r.spend > 0),
+    [ds, app.config])
+
+  const breakRows = breakdownTab === 'campaign' ? campaignBreakdown : creativeBreakdown
+  const breakColumns: Column<BreakRow>[] = [
+    {
+      key: 'name', header: breakdownTab === 'campaign' ? 'Campaign' : 'Creative',
+      render: (r) => (
+        <div className="min-w-0">
+          <div className="font-semibold truncate max-w-[240px]">{r.name}</div>
+          <div className="text-2xs text-ink-low truncate">{r.sub}</div>
+        </div>
+      ),
+      sortValue: (r) => r.name,
+    },
+    { key: 'spend', header: 'Spend', align: 'right', render: (r) => <span className="num font-semibold">{fmtMoney(r.spend)}</span>, sortValue: (r) => r.spend },
+    { key: 'installs', header: 'Installs', align: 'right', render: (r) => <span className="num">{fmtNum(r.installs)}</span>, sortValue: (r) => r.installs },
+    { key: 'cpi', header: 'CPI', align: 'right', render: (r) => <span className="num">{fmtMoney(r.cpi, 2)}</span>, sortValue: (r) => r.cpi },
+    { key: 'ctr', header: 'CTR', align: 'right', hideBelow: 'sm', render: (r) => <span className="num">{fmtPct(r.ctr)}</span>, sortValue: (r) => r.ctr },
+    { key: 'd1', header: 'D1', align: 'right', hideBelow: 'md', render: (r) => <span className="num">{fmtPct(r.d1)}</span>, sortValue: (r) => r.d1 },
+    {
+      key: 'roas', header: <span className="inline-flex items-center gap-1">{breakdownTab === 'campaign' ? 'Obs. ROAS' : 'D7 ROAS'} <HelpTip text="Observed attributed net revenue ÷ spend in the window — not a forecast. Young cohorts under-state it." /></span>,
+      align: 'right',
+      render: (r) => <span className={clsx('num font-semibold', !isFinite(r.roas) ? 'text-ink-low' : r.roas >= 0.7 ? 'text-ok-400' : r.roas >= 0.4 ? 'text-warn-400' : 'text-bad-400')}>{isFinite(r.roas) ? fmtX(r.roas) : '—'}</span>,
+      sortValue: (r) => (isFinite(r.roas) ? r.roas : -1),
+    },
+  ]
+
+  const heat = (v: number | null, good: number, bad: number) => {
+    if (v === null) return {}
+    const t = Math.max(0, Math.min(1, (v - bad) / Math.max(good - bad, 0.0001)))
+    return { background: `rgba(${t > 0.5 ? 16 : 239},${t > 0.5 ? 185 : 68},${t > 0.5 ? 129 : 68},${0.08 + 0.3 * Math.abs(t - 0.5) * 2})` }
+  }
+
+  if (cohorts.length === 0) {
+    return (
+      <div className="animate-fade-in">
+        <Header windowDays={windowDays} setWindowDays={setWindowDays} campaignFilter={campaignFilter} setCampaignFilter={setCampaignFilter} campaigns={productCampaigns} />
+        <Card className="mt-4">
+          <EmptyState
+            icon={<BarChart3 size={22} />}
+            title="No cohorts in this window"
+            message="Widen the date window or change the campaign filter — cohorts appear here as soon as installs land."
+          />
+        </Card>
+      </div>
+    )
+  }
+
+  return (
+    <div className="animate-fade-in">
+      <Header windowDays={windowDays} setWindowDays={setWindowDays} campaignFilter={campaignFilter} setCampaignFilter={setCampaignFilter} campaigns={productCampaigns} />
+
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 mt-4 mb-4">
+        {/* Retention curves */}
+        <Card className="p-4">
+          <SectionTitle title="Retention curves" hint="Point-in-time D1/D3/D7 per campaign — only cohorts old enough to measure are counted (up to 5 campaigns shown)." />
+          <TrendChart
+            data={retentionCurves.data}
+            series={retentionCurves.series}
+            height={230}
+            fmt={(v) => `${v}%`}
+            yFmt={(v) => `${v}%`}
+          />
+        </Card>
+
+        {/* RPI / payback */}
+        <Card className="p-4">
+          <SectionTitle
+            title="Revenue per install by cohort age"
+            hint="Cumulative attributed net revenue ÷ installs, by cohort age day, vs blended CPI. Where the lines cross is observed payback."
+            right={paybackDay
+              ? <span className="text-2xs font-bold bg-ok-dim text-ok-400 px-2 py-1 rounded-md whitespace-nowrap">Payback ≈ {paybackDay}</span>
+              : <span className="text-2xs text-ink-low whitespace-nowrap">No payback in observed window yet</span>}
+          />
+          <TrendChart
+            data={rpiCurve}
+            series={[
+              { key: 'rpi', name: 'Cumulative revenue / install', color: '#34d399' },
+              { key: 'cpi', name: 'Blended CPI', color: '#f87171', dashed: true },
+            ]}
+            height={230}
+            fmt={(v) => fmtMoney(v, 2)}
+            yFmt={(v) => `$${v}`}
+          />
+        </Card>
+      </div>
+
+      {/* Metric trend */}
+      <Card className="p-4 mb-4">
+        <SectionTitle
+          title="Trend"
+          hint="Daily series for the selected metric in the window. Cohort metrics (D1, revenue, ROAS) are keyed to the cohort's install date."
+          right={
+            <Select
+              value={trendMetric}
+              onChange={setTrendMetric}
+              options={(Object.keys(TREND_LABELS) as TrendMetric[]).map((k) => ({ value: k, label: TREND_LABELS[k] }))}
+            />
+          }
+        />
+        <TrendChart
+          data={trendData}
+          series={[{ key: 'value', name: TREND_LABELS[trendMetric], color: '#5e8dff' }]}
+          height={200}
+          fmt={(v) => (trendMetric === 'd1' ? `${v}%` : trendMetric === 'cpi' || trendMetric === 'spend' || trendMetric === 'revenue' ? fmtMoney(v, trendMetric === 'cpi' ? 2 : 0) : trendMetric === 'roas' ? fmtX(v) : fmtNum(v))}
+          yFmt={(v) => String(v)}
+        />
+      </Card>
+
+      {/* Cohort table */}
+      <Card className="p-4 mb-4">
+        <SectionTitle title="Cohort table" hint="One row per install-date cohort. Retention cells are point-in-time; blank cells mean the cohort is too young to measure — never assumed." />
+        <div className="overflow-x-auto">
+          <table className="w-full text-[13px]">
+            <thead>
+              <tr className="border-b border-line">
+                {['Cohort', 'Age', 'Installs', 'Spend', 'CPI', 'D1', 'D3', 'D7', 'Net Rev', 'Rev/Install', 'Obs. ROAS'].map((h) => (
+                  <th key={h} className={clsx('label-2xs py-2.5 px-2.5 whitespace-nowrap', h === 'Cohort' ? 'text-left' : 'text-right')}>{h}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {cohortTable.map((r) => (
+                <tr key={r.date} className="border-b border-line/60 last:border-0">
+                  <td className="py-2 px-2.5 font-semibold whitespace-nowrap">{r.date.slice(5)}</td>
+                  <td className="py-2 px-2.5 text-right num text-ink-low">{r.age}d</td>
+                  <td className="py-2 px-2.5 text-right num">{fmtNum(r.installs)}</td>
+                  <td className="py-2 px-2.5 text-right num">{r.spend > 0 ? fmtMoney(r.spend) : '—'}</td>
+                  <td className="py-2 px-2.5 text-right num">{r.spend > 0 ? fmtMoney(r.cpi, 2) : '—'}</td>
+                  <td className="py-2 px-2.5 text-right num" style={heat(r.d1, 0.25, 0.05)}>{r.d1 !== null ? fmtPct(r.d1) : ''}</td>
+                  <td className="py-2 px-2.5 text-right num" style={heat(r.d3, 0.15, 0.02)}>{r.d3 !== null ? fmtPct(r.d3) : ''}</td>
+                  <td className="py-2 px-2.5 text-right num" style={heat(r.d7, 0.1, 0.01)}>{r.d7 !== null ? fmtPct(r.d7) : ''}</td>
+                  <td className="py-2 px-2.5 text-right num">{fmtMoney(r.revenue)}</td>
+                  <td className="py-2 px-2.5 text-right num">{fmtMoney(r.rpi, 2)}</td>
+                  <td className={clsx('py-2 px-2.5 text-right num font-semibold', !isFinite(r.roas) ? 'text-ink-low' : r.roas >= 0.7 ? 'text-ok-400' : r.roas >= 0.4 ? 'text-warn-400' : 'text-bad-400')}>
+                    {isFinite(r.roas) ? fmtX(r.roas) : '—'}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </Card>
+
+      {/* Breakdowns */}
+      <Card className="p-4">
+        <SectionTitle title="Breakdown" hint="Window totals per campaign or per creative. Click a row to drill down." />
+        <Tabs
+          tabs={[
+            { id: 'campaign' as const, label: 'By campaign' },
+            { id: 'creative' as const, label: 'By creative' },
+          ]}
+          active={breakdownTab}
+          onChange={setBreakdownTab}
+        />
+        <div className="mt-3">
+          <DataTable
+            columns={breakColumns}
+            rows={breakRows}
+            rowKey={(r) => r.id}
+            onRowClick={(r) => navigate(breakdownTab === 'campaign' ? `/doctor/${r.id}` : `/creative/${r.id}`)}
+            defaultSort="spend"
+            emptyTitle="Nothing to break down"
+            emptyMessage={breakdownTab === 'creative' ? 'No creative-level spend in this workspace yet.' : 'No campaign activity in the window.'}
+          />
+        </div>
+      </Card>
+    </div>
+  )
+}
+
+function Header({ windowDays, setWindowDays, campaignFilter, setCampaignFilter, campaigns }: {
+  windowDays: Window
+  setWindowDays: (w: Window) => void
+  campaignFilter: string
+  setCampaignFilter: (c: string) => void
+  campaigns: { campaign_id: string; name: string }[]
+}) {
+  return (
+    <div className="flex items-start justify-between gap-3 flex-wrap">
+      <div>
+        <h1 className="text-xl font-extrabold tracking-tight flex items-center gap-2">
+          <BarChart3 size={20} className="text-brand-300" /> Analytics
+        </h1>
+        <p className="text-[13px] text-ink-mid">Cohorts, retention, payback and breakdowns — the same certified facts the decision engine reads.</p>
+      </div>
+      <div className="flex items-center gap-2 flex-wrap justify-end">
+        <Select
+          value={campaignFilter}
+          onChange={setCampaignFilter}
+          options={[{ value: 'all', label: 'All campaigns' }, ...campaigns.map((c) => ({ value: c.campaign_id, label: c.name.length > 34 ? c.name.slice(0, 33) + '…' : c.name }))]}
+        />
+        <Select
+          value={windowDays}
+          onChange={setWindowDays}
+          options={[
+            { value: '7', label: 'Last 7 days' },
+            { value: '14', label: 'Last 14 days' },
+            { value: '30', label: 'Last 30 days' },
+            { value: '60', label: 'Last 60 days' },
+          ]}
+        />
+      </div>
+    </div>
+  )
+}
