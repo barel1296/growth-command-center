@@ -37,7 +37,7 @@ export function Analytics() {
   const [windowDays, setWindowDays] = useState<Window>('30')
   const [campaignFilter, setCampaignFilter] = useState('all')
   const [trendMetric, setTrendMetric] = useState<TrendMetric>('installs')
-  const [breakdownTab, setBreakdownTab] = useState<'campaign' | 'creative'>('campaign')
+  const [breakdownTab, setBreakdownTab] = useState<'campaign' | 'creative' | 'geo'>('campaign')
 
   const productCampaigns = ds.campaigns.filter((c) => c.product_id === app.productId)
   const cutoff = isoDaysAgo(Number(windowDays))
@@ -210,6 +210,62 @@ export function Analytics() {
     }).filter((r) => r.spend > 0),
     [ds, app.config])
 
+  // Geo breakdown from AppsFlyer install-date × country facts (live source only)
+  interface GeoBreakRow {
+    country: string
+    installs: number
+    share: number
+    paidShare: number
+    revenue: number
+    rpi: number
+  }
+  const geoBreakdown: GeoBreakRow[] = useMemo(() => {
+    const rows = (ds.geo_daily ?? []).filter((g) =>
+      g.date >= cutoff &&
+      (campaignFilter === 'all' || g.campaign_id === campaignFilter ||
+        (campaignFilter === 'organic-unattributed' && g.campaign_id === 'organic')))
+    const byCountry = new Map<string, { installs: number; paid: number; revenue: number }>()
+    for (const g of rows) {
+      const e = byCountry.get(g.country) ?? { installs: 0, paid: 0, revenue: 0 }
+      e.installs += g.installs
+      if (g.campaign_id !== 'organic') e.paid += g.installs
+      e.revenue += g.revenue_usd
+      byCountry.set(g.country, e)
+    }
+    const total = sum([...byCountry.values()].map((e) => e.installs))
+    return [...byCountry.entries()].map(([country, e]) => ({
+      country,
+      installs: e.installs,
+      share: safe(e.installs, total),
+      paidShare: safe(e.paid, e.installs),
+      revenue: e.revenue,
+      rpi: safe(e.revenue, e.installs),
+    })).sort((a, b) => b.installs - a.installs)
+  }, [ds, windowDays, campaignFilter])
+
+  const geoColumns: Column<GeoBreakRow>[] = [
+    { key: 'country', header: 'Country', render: (r) => <span className="font-semibold">{r.country}</span>, sortValue: (r) => r.country },
+    { key: 'installs', header: 'Installs', align: 'right', render: (r) => <span className="num font-semibold">{fmtNum(r.installs)}</span>, sortValue: (r) => r.installs },
+    {
+      key: 'share', header: 'Share', align: 'right',
+      render: (r) => (
+        <span className="inline-flex items-center gap-2 justify-end">
+          <span className="hidden sm:block h-1.5 rounded-full bg-brand-400/70" style={{ width: Math.max(3, r.share * 90) }} />
+          <span className="num">{fmtPct(r.share, 0)}</span>
+        </span>
+      ),
+      sortValue: (r) => r.share,
+    },
+    { key: 'paid', header: <span className="inline-flex items-center gap-1">Paid share <HelpTip text="Share of this country's installs attributed to paid campaigns (vs organic/unattributed)." /></span>, align: 'right', hideBelow: 'sm', render: (r) => <span className="num">{fmtPct(r.paidShare, 0)}</span>, sortValue: (r) => r.paidShare },
+    { key: 'revenue', header: 'Ad Revenue', align: 'right', render: (r) => <span className="num">{fmtMoney(r.revenue)}</span>, sortValue: (r) => r.revenue },
+    {
+      key: 'rpi', header: <span className="inline-flex items-center gap-1">Rev / Install <HelpTip text="Observed attributed ad revenue ÷ installs. Countries acquired before Jul 13 under-state revenue (AppsFlyer ad-revenue ingestion started then)." /></span>,
+      align: 'right',
+      render: (r) => <span className={clsx('num font-semibold', r.rpi >= 0.15 ? 'text-ok-400' : r.rpi >= 0.05 ? 'text-warn-400' : 'text-ink-low')}>{fmtMoney(r.rpi, 2)}</span>,
+      sortValue: (r) => r.rpi,
+    },
+  ]
+
   const breakRows = breakdownTab === 'campaign' ? campaignBreakdown : creativeBreakdown
   const breakColumns: Column<BreakRow>[] = [
     {
@@ -359,20 +415,34 @@ export function Analytics() {
           tabs={[
             { id: 'campaign' as const, label: 'By campaign' },
             { id: 'creative' as const, label: 'By creative' },
+            { id: 'geo' as const, label: 'By geo' },
           ]}
           active={breakdownTab}
           onChange={setBreakdownTab}
         />
         <div className="mt-3">
-          <DataTable
-            columns={breakColumns}
-            rows={breakRows}
-            rowKey={(r) => r.id}
-            onRowClick={(r) => navigate(breakdownTab === 'campaign' ? `/doctor/${r.id}` : `/creative/${r.id}`)}
-            defaultSort="spend"
-            emptyTitle="Nothing to break down"
-            emptyMessage={breakdownTab === 'creative' ? 'No creative-level spend in this workspace yet.' : 'No campaign activity in the window.'}
-          />
+          {breakdownTab === 'geo' ? (
+            <DataTable
+              columns={geoColumns}
+              rows={geoBreakdown}
+              rowKey={(r) => r.country}
+              defaultSort="installs"
+              emptyTitle="No geo data"
+              emptyMessage={ds.geo_daily?.length
+                ? 'No installs in the selected window/campaign.'
+                : 'Geo facts come from the live AppsFlyer source — not available in simulation mode.'}
+            />
+          ) : (
+            <DataTable
+              columns={breakColumns}
+              rows={breakRows}
+              rowKey={(r) => r.id}
+              onRowClick={(r) => navigate(breakdownTab === 'campaign' ? `/doctor/${r.id}` : `/creative/${r.id}`)}
+              defaultSort="spend"
+              emptyTitle="Nothing to break down"
+              emptyMessage={breakdownTab === 'creative' ? 'No creative-level spend in this workspace yet.' : 'No campaign activity in the window.'}
+            />
+          )}
         </div>
       </Card>
     </div>

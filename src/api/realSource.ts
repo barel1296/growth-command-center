@@ -78,6 +78,13 @@ interface CreativeRow {
   launch_date: string
   status: string
 }
+export interface GeoRow {
+  date: string
+  country: string
+  campaign_id: string
+  installs: number
+  revenue_usd: number
+}
 interface CreativeSpendRow {
   date: string
   campaign_id: string
@@ -97,6 +104,7 @@ export interface RealData {
   campaignRevenue: CampaignRevenueRow[]
   creatives: CreativeRow[]
   creativeSpend: CreativeSpendRow[]
+  geo: GeoRow[]
 }
 
 async function rest<T>(path: string): Promise<T> {
@@ -110,7 +118,7 @@ async function rest<T>(path: string): Promise<T> {
 
 export async function fetchRealData(): Promise<RealData | null> {
   try {
-    const [campaigns, spend, cohorts, syncs, attribution, campaignRevenue, creatives, creativeSpend] = await Promise.all([
+    const [campaigns, spend, cohorts, syncs, attribution, campaignRevenue, creatives, creativeSpend, geo] = await Promise.all([
       rest<CampaignRow[]>('gcc_dim_campaign?select=*&order=start_date.desc'),
       rest<SpendRow[]>('gcc_fact_spend_daily?select=*&order=date'),
       rest<CohortRow[]>('gcc_fact_cohort_daily?select=*&order=cohort_date'),
@@ -119,9 +127,10 @@ export async function fetchRealData(): Promise<RealData | null> {
       rest<CampaignRevenueRow[]>('gcc_fact_cohort_campaign_revenue?select=*&order=cohort_date'),
       rest<CreativeRow[]>('gcc_dim_creative?select=*'),
       rest<CreativeSpendRow[]>('gcc_fact_spend_creative_daily?select=*&order=date'),
+      rest<GeoRow[]>('gcc_fact_geo_daily?select=*&order=date'),
     ])
     if (campaigns.length === 0) return null
-    return { campaigns, spend, cohorts, syncs, attribution, campaignRevenue, creatives, creativeSpend }
+    return { campaigns, spend, cohorts, syncs, attribution, campaignRevenue, creatives, creativeSpend, geo }
   } catch {
     return null // offline / unreachable → simulation fallback
   }
@@ -351,6 +360,7 @@ export function applyRealData(sim: Dataset, real: RealData): Dataset {
     social: [], // social listening not connected
     connectors,
     generated_at: now,
+    geo_daily: real.geo.map((g) => ({ ...g, installs: Number(g.installs), revenue_usd: Number(g.revenue_usd) })),
   }
 }
 

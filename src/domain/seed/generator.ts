@@ -27,6 +27,9 @@ export interface Dataset {
   connectors: ConnectorStatus[]
   users: User[]
   generated_at: number
+  // Install-date × country × campaign attribution facts (live AppsFlyer source
+  // only — the simulation has no geo grain, and absence is shown, not faked)
+  geo_daily?: { date: string; country: string; campaign_id: string; installs: number; revenue_usd: number }[]
 }
 
 const WINDOW_DAYS = 60
