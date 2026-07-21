@@ -38,6 +38,15 @@ export function ProductAnalytics() {
   const versions = useMemo(() =>
     (ds.version_daily ?? []).filter((r) => r.date >= from && r.date <= to),
     [ds, from, to])
+  // ARPDAU: calendar-day revenue ÷ that day's actives — the classic live-ops
+  // metric. Uses activity revenue (earned that day), never cohort revenue.
+  const revenueByDate = useMemo(() => {
+    const m = new Map<string, number>()
+    for (const r of ds.revenue_daily ?? []) {
+      if (r.date >= from && r.date <= to) m.set(r.date, r.revenue_usd)
+    }
+    return m
+  }, [ds, from, to])
 
   if (daily.length === 0) {
     return (
@@ -63,6 +72,10 @@ export function ProductAnalytics() {
     levelsPerDau: safe(sum(daily.map((r) => r.level_completes)), sum(daily.map((r) => r.dau))),
     adsPerDau: safe(sum(daily.map((r) => r.ad_impressions)), sum(daily.map((r) => r.dau))),
     avgSession: sum(daily.map((r) => r.avg_session_min * r.dau)) / Math.max(1, sum(daily.map((r) => r.dau))),
+    arpdau: safe(
+      sum(daily.map((r) => revenueByDate.get(r.date) ?? 0)),
+      sum(daily.filter((r) => revenueByDate.has(r.date)).map((r) => r.dau)),
+    ),
   }
 
   const dauTrend = daily.map((r) => ({
@@ -76,6 +89,14 @@ export function ProductAnalytics() {
     ads: Number(safe(r.ad_impressions, r.dau).toFixed(1)),
     session_min: Number(r.avg_session_min.toFixed(1)),
   }))
+  // Daily activity revenue + ARPDAU (both on the calendar axis)
+  const revenueTrend = daily
+    .filter((r) => revenueByDate.has(r.date))
+    .map((r) => ({
+      date: r.date,
+      revenue: Number((revenueByDate.get(r.date) ?? 0).toFixed(2)),
+      arpdau: Number(safe(revenueByDate.get(r.date) ?? 0, r.dau).toFixed(4)),
+    }))
 
   // ── Full retention curve D0–D14 (all-time, point-in-time) ─────────────────
   const retentionData = retention.map((r) => ({
@@ -177,13 +198,14 @@ export function ProductAnalytics() {
       <Header />
 
       {/* KPI strip */}
-      <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3 mt-4 mb-4">
+      <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-7 gap-3 mt-4 mb-4">
         <Kpi label="DAU (latest)" value={fmtNum(lastFull.dau)} hint={`Distinct active users on ${lastFull.date}. Range average: ${fmtNum(win.dau)}.`} />
         <Kpi label="New-user share" value={fmtPct(win.newShare, 0)} hint="New users ÷ DAU across the range — how UA-driven the audience currently is." />
         <Kpi label="Sessions / DAU" value={win.sessionsPerDau.toFixed(1)} hint="session_start events per active user per day." />
         <Kpi label="Avg session" value={`${win.avgSession.toFixed(1)}m`} hint="DAU-weighted average session length (first→last event per session, capped at 120m)." />
         <Kpi label="Levels / DAU" value={win.levelsPerDau.toFixed(1)} hint="Level completes per active user per day — core-loop intensity." />
         <Kpi label="Ads / DAU" value={win.adsPerDau.toFixed(1)} hint="Ad impressions per active user per day — the monetization engine." />
+        <Kpi label="ARPDAU" value={fmtMoney(win.arpdau, 3)} hint="Ad revenue EARNED on a calendar day ÷ that day's active users. The live-ops health metric — it does not decay with cohort age, so days are directly comparable." />
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 mb-4">
@@ -212,6 +234,27 @@ export function ProductAnalytics() {
           />
         </Card>
       </div>
+
+      <Card className="p-4 mb-4">
+        <SectionTitle
+          title="Daily revenue & ARPDAU (activity view)"
+          hint="Revenue counted on the day it was EARNED, across all users regardless of install date, against ARPDAU. This is the cash/live-ops lens — the cohort lens (revenue attributed back to install date) lives in Analytics."
+        />
+        <TrendChart
+          data={revenueTrend}
+          series={[
+            { key: 'revenue', name: 'Ad revenue earned', color: '#34d399' },
+            { key: 'arpdau', name: 'ARPDAU', color: '#fbbf24', dashed: true },
+          ]}
+          height={210}
+          fmt={(v, k) => (k === 'arpdau' ? fmtMoney(v, 3) : fmtMoney(v, 2))}
+          yFmt={(v) => `$${v}`}
+        />
+        <p className="text-2xs text-ink-low mt-2 leading-relaxed">
+          ARPDAU rising while DAU is flat means monetization improved. ARPDAU falling while DAU grows usually means the
+          new users are lower quality — cross-check against the campaign mix in Analytics.
+        </p>
+      </Card>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 mb-4">
         <Card className="p-4">

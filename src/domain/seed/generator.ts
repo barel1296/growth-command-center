@@ -33,6 +33,9 @@ export interface Dataset {
   // Calendar-day revenue truth (live source only); when absent it is derived
   // from cohort curves (cohort_date + age = calendar day)
   revenue_daily?: { date: string; revenue_usd: number }[]
+  // ACTIVITY revenue: earned on a calendar day, split by acquiring campaign
+  // (same dollars as the cohort curves — different time axis)
+  revenue_activity_daily?: { date: string; campaign_id: string; revenue_usd: number }[]
   // Ingestion audit: when each upstream source last landed rows
   sync_log?: { source: string; synced_at: string; rows_written: number; note: string }[]
   // Product analytics facts (live Aego source only)

@@ -22,8 +22,8 @@ const TREND_LABELS: Record<TrendMetric, string> = {
   spend: 'Spend / day',
   cpi: 'CPI / day',
   d1: 'D1 retention / cohort',
-  revenue: 'Observed net revenue / cohort',
-  roas: 'Observed ROAS / cohort',
+  revenue: 'Ad revenue',
+  roas: 'Observed ROAS',
 }
 
 const sum = (a: number[]) => a.reduce((x, y) => x + y, 0)
@@ -36,12 +36,29 @@ export function Analytics() {
   const [campaignFilter, setCampaignFilter] = useState('all')
   const [trendMetric, setTrendMetric] = useState<TrendMetric>('installs')
   const [breakdownTab, setBreakdownTab] = useState<'campaign' | 'creative' | 'geo'>('campaign')
+  // Revenue time axis: COHORT (dollars attributed back to the install date —
+  // the ROAS/LTV view) vs ACTIVITY (dollars counted on the day they were
+  // earned — the cash/live-ops view). Same dollars, different question.
+  const [revenueMode, setRevenueMode] = useState<'cohort' | 'activity'>('cohort')
 
   const productCampaigns = ds.campaigns.filter((c) => c.product_id === app.productId)
   const { from: cutoff, to: cutTo } = app.dateRange
   const selectedIds = campaignFilter === 'all'
     ? new Set(productCampaigns.map((c) => c.campaign_id))
     : new Set([campaignFilter])
+
+  const activityRows = useMemo(() =>
+    (ds.revenue_activity_daily ?? []).filter((r) =>
+      r.date >= cutoff && r.date <= cutTo &&
+      (campaignFilter === 'all' || r.campaign_id === campaignFilter ||
+        (campaignFilter === 'organic-unattributed' && r.campaign_id === 'organic'))),
+    [ds, cutoff, cutTo, campaignFilter])
+  const activityByDate = useMemo(() => {
+    const m = new Map<string, number>()
+    for (const r of activityRows) m.set(r.date, (m.get(r.date) ?? 0) + r.revenue_usd)
+    return m
+  }, [activityRows])
+  const hasActivity = (ds.revenue_activity_daily ?? []).length > 0
 
   const cohorts = useMemo(() =>
     ds.cohorts.filter((c) => selectedIds.has(c.campaign_id) && c.cohort_date >= cutoff && c.cohort_date <= cutTo),
@@ -73,7 +90,8 @@ export function Analytics() {
       const installs = sum(list.map((c) => c.installs))
       const spend = spendByDate.get(date) ?? 0
       const age = daysBetween(date, isoDaysAgo(0))
-      const revenue = sum(list.map((c) => sum(c.revenue_by_age)))
+      const cohortRevenue = sum(list.map((c) => sum(c.revenue_by_age)))
+      const revenue = revenueMode === 'activity' ? (activityByDate.get(date) ?? 0) : cohortRevenue
       return {
         date,
         age,
@@ -88,7 +106,7 @@ export function Analytics() {
         roas: spend > 0 ? revenue / spend : NaN,
       }
     }).sort((a, b) => b.date.localeCompare(a.date))
-  }, [cohorts, spendRows])
+  }, [cohorts, spendRows, revenueMode, activityByDate])
 
   // ── Retention curve per campaign (D1/D3/D7, maturity-eligible) ─────────────
   const retentionCurves = useMemo(() => {
@@ -174,7 +192,10 @@ export function Analytics() {
       const installs = sum(coh.map((k) => k.installs))
       const spend = sum(sp.map((r) => r.spend))
       const d1El = coh.filter((k) => daysBetween(k.cohort_date, isoDaysAgo(0)) >= 1)
-      const revenue = sum(coh.map((k) => sum(k.revenue_by_age)))
+      const revenue = revenueMode === 'activity'
+        ? activityRows.filter((r) => r.campaign_id === c.campaign_id || (c.campaign_id === 'organic-unattributed' && r.campaign_id === 'organic'))
+            .reduce((s2, r) => s2 + r.revenue_usd, 0)
+        : sum(coh.map((k) => sum(k.revenue_by_age)))
       return {
         id: c.campaign_id,
         name: c.name,
@@ -188,7 +209,7 @@ export function Analytics() {
         roas: spend > 0 ? revenue / spend : NaN,
       }
     }).filter((r) => r.installs > 0 || r.spend > 0),
-    [ds, cutoff, cutTo])
+    [ds, cutoff, cutTo, revenueMode, activityRows])
 
   const creativeBreakdown: BreakRow[] = useMemo(() =>
     ds.creatives.map((cr) => {
@@ -373,12 +394,38 @@ export function Analytics() {
 
       {/* Cohort table */}
       <Card className="p-4 mb-4">
-        <SectionTitle title="Cohort table" hint="One row per install-date cohort. Retention cells are point-in-time; blank cells mean the cohort is too young to measure — never assumed." />
+        <SectionTitle
+          title={revenueMode === 'cohort' ? 'Cohort table' : 'Daily table (activity revenue)'}
+          hint={revenueMode === 'cohort'
+            ? 'One row per install-date cohort. Revenue is attributed BACK to the install date — this is the ROAS/LTV view. Retention cells are point-in-time; blanks mean the cohort is too young to measure.'
+            : 'Same rows, but revenue is counted on the day it was EARNED by all users acquired that day or earlier — the cash view. Install/spend/retention columns stay cohort-based.'}
+          right={
+            <div className="flex items-center gap-1 bg-surface-2 border border-line rounded-lg p-0.5">
+              {(['cohort', 'activity'] as const).map((m) => (
+                <button
+                  key={m}
+                  onClick={() => setRevenueMode(m)}
+                  disabled={m === 'activity' && !hasActivity}
+                  title={m === 'activity' && !hasActivity ? 'Activity revenue requires the live source' : undefined}
+                  className={clsx(
+                    'text-2xs font-bold uppercase tracking-wide px-2.5 py-1 rounded-md transition-colors disabled:opacity-40',
+                    revenueMode === m ? 'bg-brand-500 text-white' : 'text-ink-mid hover:text-ink-hi',
+                  )}
+                >
+                  {m === 'cohort' ? 'Cohort revenue' : 'Activity revenue'}
+                </button>
+              ))}
+            </div>
+          }
+        />
         <div className="overflow-x-auto">
           <table className="w-full text-[13px]">
             <thead>
               <tr className="border-b border-line">
-                {['Cohort', 'Age', 'Installs', 'Spend', 'CPI', 'D1', 'D3', 'D7', 'Net Rev', 'Rev/Install', 'Obs. ROAS'].map((h) => (
+                {['Cohort', 'Age', 'Installs', 'Spend', 'CPI', 'D1', 'D3', 'D7',
+                  revenueMode === 'cohort' ? 'Cohort Rev' : 'Earned Rev',
+                  revenueMode === 'cohort' ? 'Rev/Install' : 'Rev/DAU-day',
+                  revenueMode === 'cohort' ? 'Cohort ROAS' : 'Daily ROAS'].map((h) => (
                   <th key={h} className={clsx('label-2xs py-2.5 px-2.5 whitespace-nowrap', h === 'Cohort' ? 'text-left' : 'text-right')}>{h}</th>
                 ))}
               </tr>
@@ -404,6 +451,11 @@ export function Analytics() {
             </tbody>
           </table>
         </div>
+        <p className="text-2xs text-ink-low mt-3 leading-relaxed">
+          {revenueMode === 'cohort'
+            ? 'Cohort view answers "did the users we bought on this day pay us back?" — the right lens for ROAS, LTV and scale decisions. Recent rows always look weak because their revenue has not accrued yet.'
+            : 'Activity view answers "how much did we earn on this day?" — the right lens for cash, live-ops and week-over-week trend. It does not decay with cohort age, so recent days are directly comparable.'}
+        </p>
       </Card>
 
       {/* Breakdowns */}
