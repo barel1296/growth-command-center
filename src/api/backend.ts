@@ -164,6 +164,14 @@ class SimulatedBackend {
     return load('onboarding.' + productId, {})
   }
 
+  // Re-pull the canonical facts from the live source. Workspace state
+  // (decisions, ledger, alerts, config, audit) is untouched — it is merged
+  // back on top in fetchWorkspace.
+  async refreshWorkspace(): Promise<WorkspaceSnapshot> {
+    this.dataset = null
+    return this.fetchWorkspace()
+  }
+
   async resetWorkspace(): Promise<void> {
     await latency(200)
     for (const k of Object.keys(localStorage)) {

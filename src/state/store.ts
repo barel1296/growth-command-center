@@ -12,6 +12,7 @@ import { computeCampaignMetrics } from '@/domain/metrics/compute'
 import { buildAgentContext, answerQuestion } from '@/domain/agents/copilot'
 import { runDecisionEngine } from '@/domain/decision/engine'
 import { useToasts } from './toasts'
+import { fmtAgo } from '@/lib/format'
 
 const DAY = 86400_000
 
@@ -27,6 +28,8 @@ interface AppState {
   audit: AuditEvent[]
   currentUserId: string
   realConnected: boolean
+  refreshing: boolean
+  lastRefreshedAt: number | null
   dateRange: { from: string; to: string }
   copilotMessages: CopilotMessage[]
   copilotThinking: boolean
@@ -35,6 +38,7 @@ interface AppState {
 
   init: () => Promise<void>
   retry: () => Promise<void>
+  refreshData: () => Promise<void>
   resetWorkspace: () => Promise<void>
   currentUser: () => User
   hasPerm: (action: PermAction) => boolean
@@ -75,6 +79,8 @@ export const useApp = create<AppState>((set, get) => ({
   audit: [],
   currentUserId: 'u-dana',
   realConnected: false,
+  refreshing: false,
+  lastRefreshedAt: null,
   dateRange: loadDateRange(),
   copilotMessages: [],
   copilotThinking: false,
@@ -115,6 +121,53 @@ export const useApp = create<AppState>((set, get) => ({
   retry: async () => {
     set({ status: 'idle' })
     await get().init()
+  },
+
+  // Re-pull canonical facts from the live source and re-run the decision
+  // engine. Decisions, ledger, alert progress, config and audit survive —
+  // they are workspace state, merged back on top of the fresh facts.
+  refreshData: async () => {
+    if (get().refreshing || get().status !== 'ready') return
+    set({ refreshing: true })
+    try {
+      const snap: WorkspaceSnapshot = await api.refreshWorkspace()
+      for (const p of snap.dataset.products) {
+        const savedSteps = api.loadOnboarding(p.product_id)
+        p.onboarding.steps = p.onboarding.steps.map((s) =>
+          savedSteps[s.id] ? { ...s, status: savedSteps[s.id] as any } : s,
+        )
+      }
+      set({
+        dataset: snap.dataset,
+        config: snap.config,
+        configVersions: snap.configVersions,
+        recommendations: snap.recommendations,
+        alerts: snap.alerts,
+        ledger: snap.ledger,
+        realConnected: snap.realConnected,
+        metricsCache: new Map(),
+        refreshing: false,
+        lastRefreshedAt: Date.now(),
+      })
+      const syncs = snap.dataset.sync_log ?? []
+      const newest = syncs.length > 0
+        ? Math.max(...syncs.map((s) => new Date(s.synced_at).getTime()))
+        : null
+      useToasts.getState().push({
+        kind: 'success',
+        title: 'Data refreshed',
+        message: snap.realConnected
+          ? `Canonical facts re-read and recommendations re-evaluated. Upstream sources last landed rows ${newest ? fmtAgo(newest) : 'unknown'}.`
+          : 'Simulation regenerated; recommendations re-evaluated.',
+      })
+    } catch (e) {
+      set({ refreshing: false })
+      useToasts.getState().push({
+        kind: 'error',
+        title: 'Refresh failed',
+        message: e instanceof Error ? e.message : 'Could not reach the data source. The previous data is still shown.',
+      })
+    }
   },
 
   resetWorkspace: async () => {

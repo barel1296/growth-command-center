@@ -12,6 +12,7 @@ import { useApp } from '@/state/store'
 import { ROLE_LABELS } from '@/domain/config'
 import { Avatar } from './ui'
 import { DateRangePicker } from './DateRangePicker'
+import { RefreshButton } from './RefreshButton'
 
 const NAV = [
   { to: '/', label: 'Command Center', icon: LayoutDashboard, end: true },
@@ -138,6 +139,7 @@ export function Shell({ children }: { children: ReactNode }) {
           <div className="flex-1" />
 
           <DateRangePicker />
+          <RefreshButton />
 
           <NavLink
             to="/war-room"

@@ -414,6 +414,7 @@ export function applyRealData(sim: Dataset, real: RealData): Dataset {
     // Calendar-day revenue truth (Aego) — used by KPIs/charts; cohort curves
     // stay AppsFlyer-attributed for per-campaign ROAS.
     revenue_daily: real.revenueDaily.map((r) => ({ date: r.date, revenue_usd: Number(r.revenue_usd) })),
+    sync_log: real.syncs.map((r) => ({ source: r.source, synced_at: r.synced_at, rows_written: Number(r.rows_written), note: r.note })),
     product_daily: real.productDaily.map((r) => ({
       date: r.date, dau: Number(r.dau), new_users: Number(r.new_users), sessions: Number(r.sessions),
       level_starts: Number(r.level_starts), level_completes: Number(r.level_completes),
