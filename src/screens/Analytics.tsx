@@ -4,7 +4,7 @@
 // the same certified facts the decision engine reads (real data when the
 // live connection is up, simulation otherwise).
 import { clsx } from 'clsx'
-import { BarChart3, Globe } from 'lucide-react'
+import { BarChart3, Globe, LineChart, Table as TableIcon } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { TrendChart } from '@/components/charts'
@@ -40,6 +40,7 @@ export function Analytics() {
   // the ROAS/LTV view) vs ACTIVITY (dollars counted on the day they were
   // earned — the cash/live-ops view). Same dollars, different question.
   const [revenueMode, setRevenueMode] = useState<'cohort' | 'activity'>('cohort')
+  const [roasView, setRoasView] = useState<'chart' | 'table'>('chart')
 
   const productCampaigns = ds.campaigns.filter((c) => c.product_id === app.productId)
   const { from: cutoff, to: cutTo } = app.dateRange
@@ -116,6 +117,32 @@ export function Analytics() {
       return row
     })
     const palette = ['#5e8dff', '#34d399', '#c084fc', '#fbbf24', '#f87171', '#60a5fa', '#8fb4ff', '#a78bfa']
+
+    // Cohort-major view of the same numbers — the ROAS triangle.
+    // Every spending cohort in range, newest first (not just the charted 8).
+    const installsByCohort = new Map<string, number>()
+    for (const r of geoRows) installsByCohort.set(r.cohort_date, (installsByCohort.get(r.cohort_date) ?? 0) + r.installs)
+    const tableRows = [...spendByCohort.entries()]
+      .filter(([, sp]) => sp > 0)
+      .map(([d, sp]) => {
+        const m = revByCohortAge.get(d)
+        const maxA = maxAgeOf(d)
+        let cum = 0
+        const cells = Array.from({ length: MAXA + 1 }, (_, age) => {
+          if (age > maxA) return null
+          cum += m?.get(age) ?? 0
+          return sp > 0 ? cum / sp : null
+        })
+        return { date: d, spend: sp, installs: installsByCohort.get(d) ?? 0, cells }
+      })
+      .sort((a, b) => b.date.localeCompare(a.date))
+    // Spend-weighted average per age across cohorts old enough to have it
+    const tableAvg = Array.from({ length: MAXA + 1 }, (_, age) => {
+      const el = tableRows.filter((r) => r.cells[age] !== null)
+      const sp = sum(el.map((r) => r.spend))
+      return sp > 0 ? sum(el.map((r) => (r.cells[age] as number) * r.spend)) / sp : null
+    })
+
     return {
       data,
       series: [
@@ -123,8 +150,21 @@ export function Analytics() {
         { key: 'avg', name: 'Weighted avg', color: '#eef2ff' },
       ],
       cohortCount: cohortDates.length,
+      tableRows,
+      tableAvg,
+      maxAge: MAXA,
     }
   }, [geoAgeRows, geoRows, revenueSource])
+
+  // ROAS heat: red below 0.5x, amber approaching, green past payback
+  const roasHeat = (v: number | null) => {
+    if (v === null) return {}
+    if (v >= 1) return { background: `rgba(16,185,129,${Math.min(0.45, 0.2 + (v - 1) * 0.5)})` }
+    const t = Math.max(0, Math.min(1, v))
+    return t >= 0.6
+      ? { background: `rgba(245,158,11,${0.08 + (t - 0.6) * 0.5})` }
+      : { background: `rgba(239,68,68,${0.06 + (0.6 - t) * 0.35})` }
+  }
 
   const iapAvailable = (ds.geo_cohort ?? []).some((r) => r.iap_revenue > 0)
 
@@ -442,6 +482,22 @@ export function Analytics() {
           right={
             <div className="flex items-center gap-2 flex-wrap justify-end">
               <div className="flex items-center gap-1 bg-surface-2 border border-line rounded-lg p-0.5">
+                {(['chart', 'table'] as const).map((v) => (
+                  <button
+                    key={v}
+                    onClick={() => setRoasView(v)}
+                    className={clsx(
+                      'inline-flex items-center gap-1 text-2xs font-bold uppercase tracking-wide px-2.5 py-1 rounded-md transition-colors',
+                      roasView === v ? 'bg-surface-4 text-ink-hi' : 'text-ink-mid hover:text-ink-hi',
+                    )}
+                    aria-pressed={roasView === v}
+                  >
+                    {v === 'chart' ? <LineChart size={11} /> : <TableIcon size={11} />}
+                    {v}
+                  </button>
+                ))}
+              </div>
+              <div className="flex items-center gap-1 bg-surface-2 border border-line rounded-lg p-0.5">
                 {(['ad', 'ad_iap'] as const).map((src) => (
                   <button
                     key={src}
@@ -466,15 +522,66 @@ export function Analytics() {
           </p>
         ) : (
           <>
-            <TrendChart
-              data={roasCurves.data}
-              series={roasCurves.series}
-              height={260}
-              fmt={(v) => fmtX(v)}
-              yFmt={(v) => `${v}x`}
-            />
+            {roasView === 'chart' ? (
+              <TrendChart
+                data={roasCurves.data}
+                series={roasCurves.series}
+                height={260}
+                fmt={(v) => fmtX(v)}
+                yFmt={(v) => `${v}x`}
+              />
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-[13px]">
+                  <thead>
+                    <tr className="border-b border-line">
+                      <th className="label-2xs py-2.5 px-2.5 text-left sticky left-0 bg-surface-1 z-10">Cohort</th>
+                      <th className="label-2xs py-2.5 px-2.5 text-right">Installs</th>
+                      <th className="label-2xs py-2.5 px-2.5 text-right">Spend</th>
+                      {Array.from({ length: roasCurves.maxAge + 1 }, (_, i) => (
+                        <th key={i} className="label-2xs py-2.5 px-1.5 text-right whitespace-nowrap">D{i}</th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {roasCurves.tableRows.map((r) => (
+                      <tr key={r.date} className="border-b border-line/60 last:border-0">
+                        <td className="py-2 px-2.5 font-semibold whitespace-nowrap sticky left-0 bg-surface-1">{r.date.slice(5)}</td>
+                        <td className="py-2 px-2.5 text-right num text-ink-mid">{fmtNum(r.installs)}</td>
+                        <td className="py-2 px-2.5 text-right num text-ink-mid">{fmtMoney(r.spend)}</td>
+                        {r.cells.map((v, i) => (
+                          <td
+                            key={i}
+                            className={clsx('py-2 px-1.5 text-right num text-2xs', v !== null && v >= 1 && 'font-bold text-ok-400')}
+                            style={roasHeat(v)}
+                          >
+                            {v === null ? '' : v.toFixed(2)}
+                          </td>
+                        ))}
+                      </tr>
+                    ))}
+                    <tr className="border-t-2 border-line-strong bg-surface-2/50">
+                      <td className="py-2 px-2.5 font-bold sticky left-0 bg-surface-2">Weighted avg</td>
+                      <td className="py-2 px-2.5 text-right num text-ink-mid">
+                        {fmtNum(sum(roasCurves.tableRows.map((r) => r.installs)))}
+                      </td>
+                      <td className="py-2 px-2.5 text-right num text-ink-mid">
+                        {fmtMoney(sum(roasCurves.tableRows.map((r) => r.spend)))}
+                      </td>
+                      {roasCurves.tableAvg.map((v, i) => (
+                        <td key={i} className={clsx('py-2 px-1.5 text-right num text-2xs font-bold', v !== null && v >= 1 && 'text-ok-400')}>
+                          {v === null ? '' : v.toFixed(2)}
+                        </td>
+                      ))}
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            )}
             <p className="text-2xs text-ink-low mt-2 leading-relaxed">
-              Showing the {roasCurves.cohortCount} most recent spending cohorts
+              {roasView === 'chart'
+                ? `Showing the ${roasCurves.cohortCount} most recent spending cohorts`
+                : `All ${roasCurves.tableRows.length} spending cohorts in range · green cells have paid back (≥ 1.00x)`}
               {geoActive && <> · countries: {countries.join(', ')}</>}
               {' · '}revenue: {revenueSource === 'ad_iap' ? 'ad + in-app purchases' : 'ad only'}.
               A cohort crossing 1.0x has paid back. Curves flatten as cohorts mature — the slope after D3 is what
