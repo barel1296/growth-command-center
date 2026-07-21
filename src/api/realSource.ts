@@ -98,6 +98,12 @@ interface ProductDailyRow {
   interstitials: number
   avg_session_min: number
 }
+interface CohortRetentionRow {
+  cohort_date: string
+  age: number
+  installs: number
+  retained: number
+}
 interface RetentionCurveRow {
   age: number
   eligible: number
@@ -153,6 +159,7 @@ export interface RealData {
   productDaily: ProductDailyRow[]
   levelFunnel: LevelFunnelRow[]
   retentionCurve: RetentionCurveRow[]
+  cohortRetention: CohortRetentionRow[]
   adFormatDaily: AdFormatRow[]
   versionDaily: VersionRow[]
 }
@@ -168,7 +175,7 @@ async function rest<T>(path: string): Promise<T> {
 
 export async function fetchRealData(): Promise<RealData | null> {
   try {
-    const [campaigns, spend, cohorts, syncs, attribution, campaignRevenue, creatives, creativeSpend, geo, revenueDaily, productDaily, levelFunnel, retentionCurve, adFormatDaily, versionDaily, revenueActivity] = await Promise.all([
+    const [campaigns, spend, cohorts, syncs, attribution, campaignRevenue, creatives, creativeSpend, geo, revenueDaily, productDaily, levelFunnel, retentionCurve, adFormatDaily, versionDaily, revenueActivity, cohortRetention] = await Promise.all([
       rest<CampaignRow[]>('gcc_dim_campaign?select=*&order=start_date.desc'),
       rest<SpendRow[]>('gcc_fact_spend_daily?select=*&order=date'),
       rest<CohortRow[]>('gcc_fact_cohort_daily?select=*&order=cohort_date'),
@@ -185,9 +192,10 @@ export async function fetchRealData(): Promise<RealData | null> {
       rest<AdFormatRow[]>('gcc_fact_ad_format_daily?select=*&order=date'),
       rest<VersionRow[]>('gcc_fact_version_daily?select=*&order=date'),
       rest<RevenueActivityRow[]>('gcc_fact_revenue_activity_daily?select=*&order=date'),
+      rest<CohortRetentionRow[]>('gcc_fact_cohort_retention?select=*&order=cohort_date'),
     ])
     if (campaigns.length === 0) return null
-    return { campaigns, spend, cohorts, syncs, attribution, campaignRevenue, creatives, creativeSpend, geo, revenueDaily, productDaily, levelFunnel, retentionCurve, adFormatDaily, versionDaily, revenueActivity }
+    return { campaigns, spend, cohorts, syncs, attribution, campaignRevenue, creatives, creativeSpend, geo, revenueDaily, productDaily, levelFunnel, retentionCurve, adFormatDaily, versionDaily, revenueActivity, cohortRetention }
   } catch {
     return null // offline / unreachable → simulation fallback
   }
@@ -421,6 +429,9 @@ export function applyRealData(sim: Dataset, real: RealData): Dataset {
     // Calendar-day revenue truth (Aego) — used by KPIs/charts; cohort curves
     // stay AppsFlyer-attributed for per-campaign ROAS.
     revenue_daily: real.revenueDaily.map((r) => ({ date: r.date, revenue_usd: Number(r.revenue_usd) })),
+    cohort_retention: real.cohortRetention.map((r) => ({
+      cohort_date: r.cohort_date, age: Number(r.age), installs: Number(r.installs), retained: Number(r.retained),
+    })),
     revenue_activity_daily: real.revenueActivity.map((r) => ({ date: r.date, campaign_id: r.campaign_id, revenue_usd: Number(r.revenue_usd) })),
     sync_log: real.syncs.map((r) => ({ source: r.source, synced_at: r.synced_at, rows_written: Number(r.rows_written), note: r.note })),
     product_daily: real.productDaily.map((r) => ({

@@ -104,6 +104,44 @@ export function ProductAnalytics() {
     pct: Number((safe(r.retained, r.eligible) * 100).toFixed(1)),
   }))
 
+  // ── Retention triangle: one row per cohort, one column per day since
+  // install. Cells only exist where the cohort is old enough — blanks are
+  // "not measurable yet", never zero.
+  const MAX_AGE = 14
+  const triangle = (() => {
+    const rows = (ds.cohort_retention ?? []).filter((r) => r.cohort_date >= from && r.cohort_date <= to)
+    if (rows.length === 0) return null
+    const byCohort = new Map<string, { installs: number; ages: Map<number, number> }>()
+    for (const r of rows) {
+      const e = byCohort.get(r.cohort_date) ?? { installs: r.installs, ages: new Map<number, number>() }
+      e.installs = r.installs
+      e.ages.set(r.age, r.retained)
+      byCohort.set(r.cohort_date, e)
+    }
+    const cohortRows = [...byCohort.entries()]
+      .map(([date, e]) => ({
+        date,
+        installs: e.installs,
+        cells: Array.from({ length: MAX_AGE + 1 }, (_, age) =>
+          e.ages.has(age) ? safe(e.ages.get(age)!, e.installs) : null),
+      }))
+      .sort((a, b) => b.date.localeCompare(a.date))
+    // Weighted average per age across every cohort old enough to have it
+    const avg = Array.from({ length: MAX_AGE + 1 }, (_, age) => {
+      const el = cohortRows.filter((r) => r.cells[age] !== null)
+      const inst = sum(el.map((r) => r.installs))
+      return inst > 0 ? sum(el.map((r) => (r.cells[age] as number) * r.installs)) / inst : null
+    })
+    return { cohortRows, avg }
+  })()
+
+  // Heat shading: 0 → transparent, high retention → green
+  const retentionHeat = (v: number | null) => {
+    if (v === null) return {}
+    const t = Math.min(1, v / 0.25) // 25% D1 is a strong day for this genre
+    return { background: `rgba(16,185,129,${0.05 + t * 0.4})` }
+  }
+
   // ── Ad-format economics ────────────────────────────────────────────────────
   const formatTotals = useMemo(() => {
     const m = new Map<string, { imps: number; rev: number }>()
@@ -198,7 +236,7 @@ export function ProductAnalytics() {
       <Header />
 
       {/* KPI strip */}
-      <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-7 gap-3 mt-4 mb-4">
+      <div className="grid grid-cols-2 md:grid-cols-4 xl:grid-cols-7 gap-3 mt-4 mb-4">
         <Kpi label="DAU (latest)" value={fmtNum(lastFull.dau)} hint={`Distinct active users on ${lastFull.date}. Range average: ${fmtNum(win.dau)}.`} />
         <Kpi label="New-user share" value={fmtPct(win.newShare, 0)} hint="New users ÷ DAU across the range — how UA-driven the audience currently is." />
         <Kpi label="Sessions / DAU" value={win.sessionsPerDau.toFixed(1)} hint="session_start events per active user per day." />
@@ -224,7 +262,7 @@ export function ProductAnalytics() {
           />
         </Card>
         <Card className="p-4">
-          <SectionTitle title="Retention curve (D0–D14, all-time)" hint="Point-in-time: share of eligible installs active exactly N days after install. All cohorts since tracking began — the product's structural retention." />
+          <SectionTitle title="Retention curve (D1–D14, all-time)" hint="Point-in-time: share of eligible installs active exactly N days after install, across every cohort since tracking began — the product's structural retention." />
           <TrendChart
             data={retentionData.filter((r) => r.date !== 'D0')}
             series={[{ key: 'pct', name: 'Retained %', color: '#c084fc' }]}
@@ -234,6 +272,67 @@ export function ProductAnalytics() {
           />
         </Card>
       </div>
+
+      {/* Retention triangle — daily, per cohort */}
+      <Card className="p-4 mb-4">
+        <SectionTitle
+          title="Daily retention by cohort"
+          hint="Every install-day cohort × every day since install. Read a ROW to see one cohort decay; read a COLUMN to compare the same day-since-install across cohorts — that is where product or traffic-quality changes show up. Blank cells are days that have not happened yet, never zeros."
+        />
+        {triangle === null ? (
+          <p className="text-[13px] text-ink-low py-8 text-center">
+            Daily cohort retention comes from the live source. No cohorts in the selected range.
+          </p>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-[13px]">
+              <thead>
+                <tr className="border-b border-line">
+                  <th className="label-2xs py-2.5 px-2.5 text-left sticky left-0 bg-surface-1 z-10">Cohort</th>
+                  <th className="label-2xs py-2.5 px-2.5 text-right">Installs</th>
+                  {Array.from({ length: MAX_AGE }, (_, i) => (
+                    <th key={i} className="label-2xs py-2.5 px-1.5 text-right whitespace-nowrap">D{i + 1}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {triangle.cohortRows.map((r) => (
+                  <tr key={r.date} className="border-b border-line/60 last:border-0">
+                    <td className="py-2 px-2.5 font-semibold whitespace-nowrap sticky left-0 bg-surface-1">{r.date.slice(5)}</td>
+                    <td className="py-2 px-2.5 text-right num text-ink-mid">{fmtNum(r.installs)}</td>
+                    {Array.from({ length: MAX_AGE }, (_, i) => {
+                      const v = r.cells[i + 1]
+                      return (
+                        <td key={i} className="py-2 px-1.5 text-right num text-2xs" style={retentionHeat(v)}>
+                          {v === null ? '' : v === 0 ? '·' : `${(v * 100).toFixed(1)}`}
+                        </td>
+                      )
+                    })}
+                  </tr>
+                ))}
+                <tr className="border-t-2 border-line-strong bg-surface-2/50">
+                  <td className="py-2 px-2.5 font-bold sticky left-0 bg-surface-2">Weighted avg</td>
+                  <td className="py-2 px-2.5 text-right num text-ink-mid">
+                    {fmtNum(sum(triangle.cohortRows.map((r) => r.installs)))}
+                  </td>
+                  {Array.from({ length: MAX_AGE }, (_, i) => {
+                    const v = triangle.avg[i + 1]
+                    return (
+                      <td key={i} className="py-2 px-1.5 text-right num text-2xs font-bold">
+                        {v === null ? '' : `${(v * 100).toFixed(1)}`}
+                      </td>
+                    )
+                  })}
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        )}
+        <p className="text-2xs text-ink-low mt-3 leading-relaxed">
+          Values are percentages of the cohort's installs, point-in-time (active exactly that day, not "any day since").
+          A dot means the cohort was measurable that day but nobody came back.
+        </p>
+      </Card>
 
       <Card className="p-4 mb-4">
         <SectionTitle
