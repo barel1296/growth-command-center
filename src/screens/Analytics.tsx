@@ -15,7 +15,6 @@ import type { FactCohort } from '@/domain/types'
 import { daysBetween, fmtMoney, fmtNum, fmtPct, fmtX, isoDaysAgo } from '@/lib/format'
 import { useApp } from '@/state/store'
 
-type Window = '7' | '14' | '30' | '60'
 type TrendMetric = 'installs' | 'spend' | 'cpi' | 'd1' | 'revenue' | 'roas'
 
 const TREND_LABELS: Record<TrendMetric, string> = {
@@ -34,23 +33,22 @@ export function Analytics() {
   const app = useApp()
   const navigate = useNavigate()
   const ds = app.dataset!
-  const [windowDays, setWindowDays] = useState<Window>('30')
   const [campaignFilter, setCampaignFilter] = useState('all')
   const [trendMetric, setTrendMetric] = useState<TrendMetric>('installs')
   const [breakdownTab, setBreakdownTab] = useState<'campaign' | 'creative' | 'geo'>('campaign')
 
   const productCampaigns = ds.campaigns.filter((c) => c.product_id === app.productId)
-  const cutoff = isoDaysAgo(Number(windowDays))
+  const { from: cutoff, to: cutTo } = app.dateRange
   const selectedIds = campaignFilter === 'all'
     ? new Set(productCampaigns.map((c) => c.campaign_id))
     : new Set([campaignFilter])
 
   const cohorts = useMemo(() =>
-    ds.cohorts.filter((c) => selectedIds.has(c.campaign_id) && c.cohort_date >= cutoff),
-    [ds, campaignFilter, windowDays])
+    ds.cohorts.filter((c) => selectedIds.has(c.campaign_id) && c.cohort_date >= cutoff && c.cohort_date <= cutTo),
+    [ds, campaignFilter, cutoff, cutTo])
   const spendRows = useMemo(() =>
-    ds.spend.filter((r) => selectedIds.has(r.campaign_id) && r.date >= cutoff),
-    [ds, campaignFilter, windowDays])
+    ds.spend.filter((r) => selectedIds.has(r.campaign_id) && r.date >= cutoff && r.date <= cutTo),
+    [ds, campaignFilter, cutoff, cutTo])
 
   // ── Per-cohort-date aggregation (the cohort table rows) ────────────────────
   interface CohortRow {
@@ -102,7 +100,7 @@ export function Analytics() {
       const row: Record<string, string | number> = { date: day }
       for (const c of camps.slice(0, 5)) {
         const el = ds.cohorts.filter((k) =>
-          k.campaign_id === c.campaign_id && k.cohort_date >= cutoff &&
+          k.campaign_id === c.campaign_id && k.cohort_date >= cutoff && k.cohort_date <= cutTo &&
           daysBetween(k.cohort_date, isoDaysAgo(0)) >= key)
         const inst = sum(el.map((k) => k.installs))
         const ret = key === 0 ? inst
@@ -122,7 +120,7 @@ export function Analytics() {
         color: palette[i % palette.length],
       })),
     }
-  }, [ds, campaignFilter, windowDays])
+  }, [ds, campaignFilter, cutoff, cutTo])
 
   // ── Metric trend ───────────────────────────────────────────────────────────
   const trendData = useMemo(() => {
@@ -171,8 +169,8 @@ export function Analytics() {
   }
   const campaignBreakdown: BreakRow[] = useMemo(() =>
     productCampaigns.map((c) => {
-      const coh = ds.cohorts.filter((k) => k.campaign_id === c.campaign_id && k.cohort_date >= cutoff)
-      const sp = ds.spend.filter((r) => r.campaign_id === c.campaign_id && r.date >= cutoff)
+      const coh = ds.cohorts.filter((k) => k.campaign_id === c.campaign_id && k.cohort_date >= cutoff && k.cohort_date <= cutTo)
+      const sp = ds.spend.filter((r) => r.campaign_id === c.campaign_id && r.date >= cutoff && r.date <= cutTo)
       const installs = sum(coh.map((k) => k.installs))
       const spend = sum(sp.map((r) => r.spend))
       const d1El = coh.filter((k) => daysBetween(k.cohort_date, isoDaysAgo(0)) >= 1)
@@ -190,7 +188,7 @@ export function Analytics() {
         roas: spend > 0 ? revenue / spend : NaN,
       }
     }).filter((r) => r.installs > 0 || r.spend > 0),
-    [ds, windowDays])
+    [ds, cutoff, cutTo])
 
   const creativeBreakdown: BreakRow[] = useMemo(() =>
     ds.creatives.map((cr) => {
@@ -221,7 +219,7 @@ export function Analytics() {
   }
   const geoBreakdown: GeoBreakRow[] = useMemo(() => {
     const rows = (ds.geo_daily ?? []).filter((g) =>
-      g.date >= cutoff &&
+      g.date >= cutoff && g.date <= cutTo &&
       (campaignFilter === 'all' || g.campaign_id === campaignFilter ||
         (campaignFilter === 'organic-unattributed' && g.campaign_id === 'organic')))
     const byCountry = new Map<string, { installs: number; paid: number; revenue: number }>()
@@ -241,7 +239,7 @@ export function Analytics() {
       revenue: e.revenue,
       rpi: safe(e.revenue, e.installs),
     })).sort((a, b) => b.installs - a.installs)
-  }, [ds, windowDays, campaignFilter])
+  }, [ds, cutoff, cutTo, campaignFilter])
 
   const geoColumns: Column<GeoBreakRow>[] = [
     { key: 'country', header: 'Country', render: (r) => <span className="font-semibold">{r.country}</span>, sortValue: (r) => r.country },
@@ -300,12 +298,12 @@ export function Analytics() {
   if (cohorts.length === 0) {
     return (
       <div className="animate-fade-in">
-        <Header windowDays={windowDays} setWindowDays={setWindowDays} campaignFilter={campaignFilter} setCampaignFilter={setCampaignFilter} campaigns={productCampaigns} />
+        <Header campaignFilter={campaignFilter} setCampaignFilter={setCampaignFilter} campaigns={productCampaigns} />
         <Card className="mt-4">
           <EmptyState
             icon={<BarChart3 size={22} />}
-            title="No cohorts in this window"
-            message="Widen the date window or change the campaign filter — cohorts appear here as soon as installs land."
+            title="No cohorts in this range"
+            message="Widen the date range (top bar) or change the campaign filter — cohorts appear here as soon as installs land."
           />
         </Card>
       </div>
@@ -314,7 +312,7 @@ export function Analytics() {
 
   return (
     <div className="animate-fade-in">
-      <Header windowDays={windowDays} setWindowDays={setWindowDays} campaignFilter={campaignFilter} setCampaignFilter={setCampaignFilter} campaigns={productCampaigns} />
+      <Header campaignFilter={campaignFilter} setCampaignFilter={setCampaignFilter} campaigns={productCampaigns} />
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 mt-4 mb-4">
         {/* Retention curves */}
@@ -449,9 +447,7 @@ export function Analytics() {
   )
 }
 
-function Header({ windowDays, setWindowDays, campaignFilter, setCampaignFilter, campaigns }: {
-  windowDays: Window
-  setWindowDays: (w: Window) => void
+function Header({ campaignFilter, setCampaignFilter, campaigns }: {
   campaignFilter: string
   setCampaignFilter: (c: string) => void
   campaigns: { campaign_id: string; name: string }[]
@@ -469,16 +465,6 @@ function Header({ windowDays, setWindowDays, campaignFilter, setCampaignFilter, 
           value={campaignFilter}
           onChange={setCampaignFilter}
           options={[{ value: 'all', label: 'All campaigns' }, ...campaigns.map((c) => ({ value: c.campaign_id, label: c.name.length > 34 ? c.name.slice(0, 33) + '…' : c.name }))]}
-        />
-        <Select
-          value={windowDays}
-          onChange={setWindowDays}
-          options={[
-            { value: '7', label: 'Last 7 days' },
-            { value: '14', label: 'Last 14 days' },
-            { value: '30', label: 'Last 30 days' },
-            { value: '60', label: 'Last 60 days' },
-          ]}
         />
       </div>
     </div>

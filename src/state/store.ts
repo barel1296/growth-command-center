@@ -27,6 +27,7 @@ interface AppState {
   audit: AuditEvent[]
   currentUserId: string
   realConnected: boolean
+  dateRange: { from: string; to: string }
   copilotMessages: CopilotMessage[]
   copilotThinking: boolean
   metricsCache: Map<string, CampaignMetrics>
@@ -38,6 +39,7 @@ interface AppState {
   currentUser: () => User
   hasPerm: (action: PermAction) => boolean
   switchUser: (userId: string) => void
+  setDateRange: (from: string, to: string) => void
   campaignMetrics: (campaignId: string) => CampaignMetrics | null
 
   decideRecommendation: (recId: string, decision: 'approved' | 'rejected', note: string) => void
@@ -73,6 +75,7 @@ export const useApp = create<AppState>((set, get) => ({
   audit: [],
   currentUserId: 'u-dana',
   realConnected: false,
+  dateRange: loadDateRange(),
   copilotMessages: [],
   copilotThinking: false,
   metricsCache: new Map(),
@@ -129,6 +132,12 @@ export const useApp = create<AppState>((set, get) => ({
   },
 
   hasPerm: (action) => can(get().currentUser().role, action),
+
+  setDateRange: (from, to) => {
+    if (!from || !to || from > to) return
+    set({ dateRange: { from, to } })
+    try { localStorage.setItem('gcc.v2.dateRange', JSON.stringify({ from, to })) } catch { /* ignore */ }
+  },
 
   switchUser: (userId) => {
     set({ currentUserId: userId })
@@ -447,6 +456,20 @@ export const useApp = create<AppState>((set, get) => ({
     api.persistAudit(audit)
   },
 }))
+
+function loadDateRange(): { from: string; to: string } {
+  const today = new Date().toISOString().slice(0, 10)
+  const d = new Date(); d.setDate(d.getDate() - 30)
+  const fallback = { from: d.toISOString().slice(0, 10), to: today }
+  try {
+    const raw = localStorage.getItem('gcc.v2.dateRange')
+    if (!raw) return fallback
+    const parsed = JSON.parse(raw)
+    return parsed.from && parsed.to && parsed.from <= parsed.to ? parsed : fallback
+  } catch {
+    return fallback
+  }
+}
 
 const loadCopilot = (): CopilotMessage[] => {
   try {

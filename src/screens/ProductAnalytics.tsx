@@ -1,55 +1,68 @@
 // Product analytics: in-game behavior from Aego events — DAU composition,
-// engagement intensity, and the level-progression funnel with difficulty
-// diagnostics. Live-source only; simulation mode shows an honest empty state.
+// engagement intensity, full retention curve, session duration, ad-format
+// economics, version adoption, and the level funnel with difficulty
+// diagnostics. Respects the global date range (topbar); live-source only.
 import { clsx } from 'clsx'
 import { Gamepad2 } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { useMemo } from 'react'
 import { AreaTrend, BarsChart, TrendChart } from '@/components/charts'
-import { Card, EmptyState, HelpTip, SectionTitle, Select } from '@/components/ui'
-import { fmtNum, fmtPct, isoDaysAgo } from '@/lib/format'
+import { Card, EmptyState, HelpTip, SectionTitle } from '@/components/ui'
+import { fmtMoney, fmtNum, fmtPct } from '@/lib/format'
 import { useApp } from '@/state/store'
-
-type Window = '7' | '14' | '30'
 
 const sum = (a: number[]) => a.reduce((x, y) => x + y, 0)
 const safe = (a: number, b: number) => (b > 0 ? a / b : 0)
 
+const FORMAT_COLORS: Record<string, string> = {
+  interstitial: '#5e8dff',
+  rewarded: '#34d399',
+  banner: '#fbbf24',
+  unknown: '#6a76a3',
+}
+
 export function ProductAnalytics() {
   const app = useApp()
   const ds = app.dataset!
-  const [windowDays, setWindowDays] = useState<Window>('14')
+  const { from, to } = app.dateRange
 
   const daily = useMemo(() =>
     (ds.product_daily ?? [])
-      .filter((r) => r.date >= isoDaysAgo(Number(windowDays)))
+      .filter((r) => r.date >= from && r.date <= to)
       .sort((a, b) => a.date.localeCompare(b.date)),
-    [ds, windowDays])
+    [ds, from, to])
   const funnel = ds.level_funnel ?? []
+  const retention = ds.retention_curve ?? []
+  const adFormats = useMemo(() =>
+    (ds.ad_format_daily ?? []).filter((r) => r.date >= from && r.date <= to),
+    [ds, from, to])
+  const versions = useMemo(() =>
+    (ds.version_daily ?? []).filter((r) => r.date >= from && r.date <= to),
+    [ds, from, to])
 
   if (daily.length === 0) {
     return (
       <div className="animate-fade-in">
-        <Header windowDays={windowDays} setWindowDays={setWindowDays} />
+        <Header />
         <Card className="mt-4">
           <EmptyState
             icon={<Gamepad2 size={22} />}
-            title="Product analytics needs the live source"
-            message="DAU, sessions and the level funnel come from Aego game events — not available in simulation mode. Connect the live workspace to see them."
+            title="No product data in this range"
+            message="Product analytics come from Aego game events (live source only). Widen the date range in the top bar, or connect the live workspace."
           />
         </Card>
       </div>
     )
   }
 
-  // KPI row (latest full day = yesterday; today is partial)
-  const lastFull = daily.filter((r) => r.date < isoDaysAgo(0)).slice(-1)[0] ?? daily[daily.length - 1]
+  // ── KPIs over the selected range ───────────────────────────────────────────
+  const lastFull = daily[daily.length - 1]
   const win = {
     dau: sum(daily.map((r) => r.dau)) / daily.length,
     newShare: safe(sum(daily.map((r) => r.new_users)), sum(daily.map((r) => r.dau))),
     sessionsPerDau: safe(sum(daily.map((r) => r.sessions)), sum(daily.map((r) => r.dau))),
     levelsPerDau: safe(sum(daily.map((r) => r.level_completes)), sum(daily.map((r) => r.dau))),
     adsPerDau: safe(sum(daily.map((r) => r.ad_impressions)), sum(daily.map((r) => r.dau))),
-    completionRate: safe(sum(daily.map((r) => r.level_completes)), sum(daily.map((r) => r.level_starts))),
+    avgSession: sum(daily.map((r) => r.avg_session_min * r.dau)) / Math.max(1, sum(daily.map((r) => r.dau))),
   }
 
   const dauTrend = daily.map((r) => ({
@@ -59,25 +72,83 @@ export function ProductAnalytics() {
   }))
   const engagementTrend = daily.map((r) => ({
     date: r.date,
-    sessions: Number(safe(r.sessions, r.dau).toFixed(2)),
     levels: Number(safe(r.level_completes, r.dau).toFixed(1)),
     ads: Number(safe(r.ad_impressions, r.dau).toFixed(1)),
+    session_min: Number(r.avg_session_min.toFixed(1)),
   }))
 
-  // Level funnel: reach (users_started) with drop + difficulty markers
+  // ── Full retention curve D0–D14 (all-time, point-in-time) ─────────────────
+  const retentionData = retention.map((r) => ({
+    date: `D${r.age}`,
+    pct: Number((safe(r.retained, r.eligible) * 100).toFixed(1)),
+  }))
+
+  // ── Ad-format economics ────────────────────────────────────────────────────
+  const formatTotals = useMemo(() => {
+    const m = new Map<string, { imps: number; rev: number }>()
+    for (const r of adFormats) {
+      const e = m.get(r.ad_format) ?? { imps: 0, rev: 0 }
+      e.imps += r.impressions
+      e.rev += r.revenue_usd
+      m.set(r.ad_format, e)
+    }
+    const totalRev = sum([...m.values()].map((e) => e.rev))
+    return [...m.entries()].map(([format, e]) => ({
+      format,
+      imps: e.imps,
+      rev: e.rev,
+      ecpm: safe(e.rev * 1000, e.imps),
+      share: safe(e.rev, totalRev),
+    })).sort((a, b) => b.rev - a.rev)
+  }, [adFormats])
+
+  const formatRevTrend = useMemo(() => {
+    const dates = [...new Set(adFormats.map((r) => r.date))].sort()
+    return dates.map((date) => {
+      const row: Record<string, string | number> = { date }
+      for (const f of formatTotals) {
+        row[f.format] = Number(adFormats
+          .filter((r) => r.date === date && r.ad_format === f.format)
+          .reduce((s, r) => s + r.revenue_usd, 0).toFixed(2))
+      }
+      return row
+    })
+  }, [adFormats, formatTotals])
+
+  // ── Version adoption ───────────────────────────────────────────────────────
+  const versionTrend = useMemo(() => {
+    const topVersions = [...versions.reduce((m, r) => m.set(r.app_version, (m.get(r.app_version) ?? 0) + r.dau), new Map<string, number>()).entries()]
+      .sort((a, b) => b[1] - a[1]).slice(0, 4).map(([v]) => v)
+    const dates = [...new Set(versions.map((r) => r.date))].sort()
+    const data = dates.map((date) => {
+      const row: Record<string, string | number> = { date }
+      let other = 0
+      for (const r of versions.filter((x) => x.date === date)) {
+        if (topVersions.includes(r.app_version)) row[r.app_version] = r.dau
+        else other += r.dau
+      }
+      if (other > 0) row['other'] = other
+      return row
+    })
+    const palette = ['#5e8dff', '#34d399', '#c084fc', '#fbbf24']
+    return {
+      data,
+      series: [
+        ...topVersions.map((v, i) => ({ key: v, name: v, color: palette[i % palette.length] })),
+        ...(data.some((d) => 'other' in d) ? [{ key: 'other', name: 'other', color: '#6a76a3' }] : []),
+      ],
+    }
+  }, [versions])
+
+  // ── Level funnel + difficulty diagnostics (all-time) ──────────────────────
   const funnelBars = funnel.filter((f) => f.level <= 40).map((f, i, arr) => {
     const prev = i > 0 ? arr[i - 1].users_started : f.users_started
-    const drop = prev > 0 ? 1 - f.users_started / prev : 0
     return {
       date: `L${f.level}`,
       users: f.users_started,
-      drop,
-      completion: safe(f.users_completed, f.users_started),
-      duration: f.avg_duration_s,
+      drop: prev > 0 ? 1 - f.users_started / prev : 0,
     }
   })
-
-  // Difficulty diagnostics: worst drop-offs and slowest levels
   const medianDuration = [...funnel.map((f) => f.avg_duration_s)].sort((a, b) => a - b)[Math.floor(funnel.length / 2)] ?? 0
   const problems = funnel
     .map((f, i, arr) => {
@@ -94,8 +165,6 @@ export function ProductAnalytics() {
     .filter((p) => p.reach >= 50)
     .map((p) => ({
       ...p,
-      // Drop-off dominates; failure adds; slow solves contribute but are capped
-      // so late "long but fair" levels don't drown out early churn walls.
       score: p.dropFromPrev * 3 + (1 - p.completion) +
         Math.min(0.4, Math.max(0, p.duration / Math.max(medianDuration, 1) - 1) * 0.15),
     }))
@@ -105,15 +174,15 @@ export function ProductAnalytics() {
 
   return (
     <div className="animate-fade-in">
-      <Header windowDays={windowDays} setWindowDays={setWindowDays} />
+      <Header />
 
       {/* KPI strip */}
       <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3 mt-4 mb-4">
-        <Kpi label="DAU (yesterday)" value={fmtNum(lastFull.dau)} hint={`Distinct active users on ${lastFull.date}. Window average: ${fmtNum(win.dau)}.`} />
-        <Kpi label="New-user share" value={fmtPct(win.newShare, 0)} hint="New users ÷ DAU across the window — how UA-driven the audience currently is." />
+        <Kpi label="DAU (latest)" value={fmtNum(lastFull.dau)} hint={`Distinct active users on ${lastFull.date}. Range average: ${fmtNum(win.dau)}.`} />
+        <Kpi label="New-user share" value={fmtPct(win.newShare, 0)} hint="New users ÷ DAU across the range — how UA-driven the audience currently is." />
         <Kpi label="Sessions / DAU" value={win.sessionsPerDau.toFixed(1)} hint="session_start events per active user per day." />
+        <Kpi label="Avg session" value={`${win.avgSession.toFixed(1)}m`} hint="DAU-weighted average session length (first→last event per session, capped at 120m)." />
         <Kpi label="Levels / DAU" value={win.levelsPerDau.toFixed(1)} hint="Level completes per active user per day — core-loop intensity." />
-        <Kpi label="Level completion" value={fmtPct(win.completionRate, 0)} hint="level_complete ÷ level_start across the window." />
         <Kpi label="Ads / DAU" value={win.adsPerDau.toFixed(1)} hint="Ad impressions per active user per day — the monetization engine." />
       </div>
 
@@ -127,26 +196,119 @@ export function ProductAnalytics() {
               { key: 'new', name: 'New', color: '#5e8dff' },
             ]}
             stacked
-            height={220}
+            height={210}
             fmt={(v) => fmtNum(v)}
             yFmt={(v) => fmtNum(v)}
           />
         </Card>
         <Card className="p-4">
-          <SectionTitle title="Engagement intensity per DAU" hint="Sessions, level completes and ad impressions normalized per active user — trends here move revenue before revenue moves." />
+          <SectionTitle title="Retention curve (D0–D14, all-time)" hint="Point-in-time: share of eligible installs active exactly N days after install. All cohorts since tracking began — the product's structural retention." />
+          <TrendChart
+            data={retentionData.filter((r) => r.date !== 'D0')}
+            series={[{ key: 'pct', name: 'Retained %', color: '#c084fc' }]}
+            height={210}
+            fmt={(v) => `${v}%`}
+            yFmt={(v) => `${v}%`}
+          />
+        </Card>
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 mb-4">
+        <Card className="p-4">
+          <SectionTitle title="Engagement intensity per DAU" hint="Levels and ads per active user + average session minutes — these move revenue before revenue moves." />
           <TrendChart
             data={engagementTrend}
             series={[
               { key: 'levels', name: 'Levels / DAU', color: '#c084fc' },
               { key: 'ads', name: 'Ads / DAU', color: '#fbbf24' },
-              { key: 'sessions', name: 'Sessions / DAU', color: '#5e8dff', dashed: true },
+              { key: 'session_min', name: 'Avg session (min)', color: '#5e8dff', dashed: true },
             ]}
-            height={220}
+            height={210}
             fmt={(v) => String(v)}
             yFmt={(v) => String(v)}
           />
         </Card>
+        <Card className="p-4">
+          <SectionTitle title="App version adoption (DAU)" hint="Which builds the daily actives are on — how fast releases roll through the base." />
+          {versionTrend.data.length > 0 ? (
+            <AreaTrend
+              data={versionTrend.data}
+              series={versionTrend.series}
+              stacked
+              height={210}
+              fmt={(v) => fmtNum(v)}
+              yFmt={(v) => fmtNum(v)}
+            />
+          ) : (
+            <p className="text-[13px] text-ink-low py-10 text-center">No version data in this range.</p>
+          )}
+        </Card>
       </div>
+
+      {/* Ad economics */}
+      <Card className="p-4 mb-4">
+        <SectionTitle
+          title="Ad monetization economics"
+          hint="Attributed to the format that served: revenue, impressions and eCPM per ad format in the selected range. eCPM gaps show where placement work pays."
+        />
+        <div className="grid grid-cols-1 lg:grid-cols-5 gap-4">
+          <div className="lg:col-span-2">
+            <div className="rounded-lg border border-line overflow-hidden">
+              <table className="w-full text-[13px]">
+                <thead>
+                  <tr className="bg-surface-2 text-left">
+                    <th className="label-2xs px-3 py-2">Format</th>
+                    <th className="label-2xs px-3 py-2 text-right">Impr.</th>
+                    <th className="label-2xs px-3 py-2 text-right">Revenue</th>
+                    <th className="label-2xs px-3 py-2 text-right">eCPM</th>
+                    <th className="label-2xs px-3 py-2 text-right">Share</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {formatTotals.map((f) => (
+                    <tr key={f.format} className="border-t border-line/60">
+                      <td className="px-3 py-2 font-semibold capitalize">
+                        <span className="inline-flex items-center gap-2">
+                          <span className="w-2 h-2 rounded-full" style={{ background: FORMAT_COLORS[f.format] ?? '#6a76a3' }} />
+                          {f.format}
+                        </span>
+                      </td>
+                      <td className="px-3 py-2 text-right num">{fmtNum(f.imps)}</td>
+                      <td className="px-3 py-2 text-right num">{fmtMoney(f.rev)}</td>
+                      <td className={clsx('px-3 py-2 text-right num font-bold', f.ecpm >= 25 ? 'text-ok-400' : f.ecpm >= 8 ? 'text-ink-hi' : 'text-ink-low')}>
+                        {fmtMoney(f.ecpm, 2)}
+                      </td>
+                      <td className="px-3 py-2 text-right num">{fmtPct(f.share, 0)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            {formatTotals.length >= 2 && (
+              <p className="text-2xs text-ink-low mt-2 leading-relaxed">
+                {(() => {
+                  const rewarded = formatTotals.find((f) => f.format === 'rewarded')
+                  const inter = formatTotals.find((f) => f.format === 'interstitial')
+                  if (rewarded && inter && rewarded.ecpm > inter.ecpm * 1.3 && rewarded.imps < inter.imps) {
+                    return `Rewarded eCPM (${fmtMoney(rewarded.ecpm, 2)}) is ${(rewarded.ecpm / inter.ecpm).toFixed(1)}× interstitial but serves ${(inter.imps / Math.max(rewarded.imps, 1)).toFixed(1)}× fewer impressions — adding rewarded placements is the highest-leverage monetization move.`
+                  }
+                  return 'eCPM by format guides where to add or reduce placements.'
+                })()}
+              </p>
+            )}
+          </div>
+          <div className="lg:col-span-3">
+            <AreaTrend
+              data={formatRevTrend}
+              series={formatTotals.map((f) => ({ key: f.format, name: f.format, color: FORMAT_COLORS[f.format] ?? '#6a76a3' }))}
+              stacked
+              height={210}
+              fmt={(v) => fmtMoney(v, 2)}
+              yFmt={(v) => `$${v}`}
+            />
+          </div>
+        </div>
+      </Card>
 
       <Card className="p-4 mb-4">
         <SectionTitle
@@ -205,24 +367,15 @@ export function ProductAnalytics() {
   )
 }
 
-function Header({ windowDays, setWindowDays }: { windowDays: Window; setWindowDays: (w: Window) => void }) {
+function Header() {
   return (
     <div className="flex items-start justify-between gap-3 flex-wrap">
       <div>
         <h1 className="text-xl font-extrabold tracking-tight flex items-center gap-2">
           <Gamepad2 size={20} className="text-brand-300" /> Product Analytics
         </h1>
-        <p className="text-[13px] text-ink-mid">In-game behavior from Aego events — DAU composition, engagement intensity, and the level funnel.</p>
+        <p className="text-[13px] text-ink-mid">In-game behavior from Aego events — retention, engagement, ad economics and the level funnel. Date range: top bar.</p>
       </div>
-      <Select
-        value={windowDays}
-        onChange={setWindowDays}
-        options={[
-          { value: '7', label: 'Last 7 days' },
-          { value: '14', label: 'Last 14 days' },
-          { value: '30', label: 'Last 30 days' },
-        ]}
-      />
     </div>
   )
 }

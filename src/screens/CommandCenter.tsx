@@ -11,7 +11,7 @@ import {
   Select, Sparkline, StatusLight,
 } from '@/components/ui'
 import type { DimCampaign } from '@/domain/types'
-import { fmtMoney, fmtNum, fmtPct, fmtX, isoDaysAgo } from '@/lib/format'
+import { daysBetween, fmtMoney, fmtNum, fmtPct, fmtX, isoDaysAgo } from '@/lib/format'
 import { useApp } from '@/state/store'
 
 interface CampaignRow {
@@ -85,22 +85,28 @@ export function CommandCenter() {
     return map
   }, [ds])
 
-  // KPI aggregates: current 7d vs previous 7d
+  // KPI aggregates: selected range vs the preceding period of equal length
+  const { from, to } = app.dateRange
+  const rangeLen = Math.max(1, daysBetween(from, to) + 1)
+  const prevTo = isoShift(from, -1)
+  const prevFrom = isoShift(from, -rangeLen)
   const kpis = useMemo(() => {
-    const spendCur = sumBy(ds.spend, (r) => (r.date >= isoDaysAgo(7) ? r.spend : 0))
-    const spendPrev = sumBy(ds.spend, (r) => (r.date >= isoDaysAgo(14) && r.date < isoDaysAgo(7) ? r.spend : 0))
-    const instCur = sumBy(ds.cohorts, (r) => (r.cohort_date >= isoDaysAgo(7) ? r.installs : 0))
-    const instPrev = sumBy(ds.cohorts, (r) => (r.cohort_date >= isoDaysAgo(14) && r.cohort_date < isoDaysAgo(7) ? r.installs : 0))
+    const inCur = (d: string) => d >= from && d <= to
+    const inPrev = (d: string) => d >= prevFrom && d <= prevTo
+    const spendCur = sumBy(ds.spend, (r) => (inCur(r.date) ? r.spend : 0))
+    const spendPrev = sumBy(ds.spend, (r) => (inPrev(r.date) ? r.spend : 0))
+    const instCur = sumBy(ds.cohorts, (r) => (inCur(r.cohort_date) ? r.installs : 0))
+    const instPrev = sumBy(ds.cohorts, (r) => (inPrev(r.cohort_date) ? r.installs : 0))
     const revEntries = [...calendarRevenue.entries()]
-    const revCur = sumBy(revEntries, ([d, v]) => (d >= isoDaysAgo(7) ? v : 0))
-    const revPrev = sumBy(revEntries, ([d, v]) => (d >= isoDaysAgo(14) && d < isoDaysAgo(7) ? v : 0))
+    const revCur = sumBy(revEntries, ([d, v]) => (inCur(d) ? v : 0))
+    const revPrev = sumBy(revEntries, ([d, v]) => (inPrev(d) ? v : 0))
     const d1Weighted = (rows: typeof ds.cohorts) => {
       const el = rows.filter((r) => r.cohort_date < isoDaysAgo(1))
       const inst = sumBy(el, (r) => r.installs)
       return inst > 0 ? sumBy(el, (r) => r.d1_retained) / inst : 0
     }
-    const d1Cur = d1Weighted(ds.cohorts.filter((r) => r.cohort_date >= isoDaysAgo(8)))
-    const d1Prev = d1Weighted(ds.cohorts.filter((r) => r.cohort_date >= isoDaysAgo(15) && r.cohort_date < isoDaysAgo(8)))
+    const d1Cur = d1Weighted(ds.cohorts.filter((r) => inCur(r.cohort_date)))
+    const d1Prev = d1Weighted(ds.cohorts.filter((r) => inPrev(r.cohort_date)))
     return {
       spend: { v: spendCur, d: spendPrev > 0 ? spendCur / spendPrev - 1 : 0 },
       installs: { v: instCur, d: instPrev > 0 ? instCur / instPrev - 1 : 0 },
@@ -108,25 +114,25 @@ export function CommandCenter() {
       revenue: { v: revCur, d: revPrev > 0 ? revCur / revPrev - 1 : 0 },
       d1: { v: d1Cur, d: d1Cur - d1Prev },
     }
-  }, [ds])
+  }, [ds, calendarRevenue, from, to, prevFrom, prevTo])
 
-  // Spend vs revenue daily trend (30d) — both axes on CALENDAR days
+  // Spend vs revenue daily trend — both axes on CALENDAR days, selected range
   const trendData = useMemo(() => {
     const byDate = new Map<string, { date: string; spend: number; revenue: number }>()
     for (const r of ds.spend) {
-      if (r.date < isoDaysAgo(30)) continue
+      if (r.date < from || r.date > to) continue
       const e = byDate.get(r.date) ?? { date: r.date, spend: 0, revenue: 0 }
       e.spend += r.spend
       byDate.set(r.date, e)
     }
     for (const [date, v] of calendarRevenue) {
-      if (date < isoDaysAgo(30) || date > isoDaysAgo(0)) continue
+      if (date < from || date > to) continue
       const e = byDate.get(date) ?? { date, spend: 0, revenue: 0 }
       e.revenue += v
       byDate.set(date, e)
     }
     return [...byDate.values()].sort((a, b) => a.date.localeCompare(b.date))
-  }, [ds, calendarRevenue])
+  }, [ds, calendarRevenue, from, to])
 
   const pendingRecs = app.recommendations.filter((r) => r.approval_status === 'proposed').slice(0, 3)
   const urgentAlerts = app.alerts.filter((a) => a.state !== 'resolved' && (a.severity === 'critical' || a.severity === 'high'))
@@ -180,10 +186,10 @@ export function CommandCenter() {
 
       {/* KPI strip */}
       <div className="grid grid-cols-2 md:grid-cols-5 gap-3 mt-4 mb-5">
-        <Kpi label="Spend (7d)" value={fmtMoney(kpis.spend.v)} delta={kpis.spend.d} hint="Total normalized spend across paid channels, last 7 days vs previous 7." />
-        <Kpi label="Installs (7d)" value={fmtNum(kpis.installs.v)} delta={kpis.installs.d} hint="MMP-attributed installs (source of truth) — not network-reported." />
+        <Kpi label="Spend" value={fmtMoney(kpis.spend.v)} delta={kpis.spend.d} hint="Total normalized spend across paid channels in the selected range vs the preceding equal period." />
+        <Kpi label="Installs" value={fmtNum(kpis.installs.v)} delta={kpis.installs.d} hint="MMP-attributed installs (source of truth) — not network-reported." />
         <Kpi label="Blended CPI" value={fmtMoney(kpis.cpi.v, 2)} delta={kpis.cpi.d} invert hint="Spend ÷ attributed installs. Lower is better." />
-        <Kpi label="Ad Revenue (7d)" value={fmtMoney(kpis.revenue.v)} delta={kpis.revenue.d} hint="Ad revenue by calendar day (all users, all cohorts) — matches your monetization dashboard. Attributed cohort revenue lives in Analytics." />
+        <Kpi label="Ad Revenue" value={fmtMoney(kpis.revenue.v)} delta={kpis.revenue.d} hint="Ad revenue by calendar day (all users, all cohorts) — matches your monetization dashboard. Attributed cohort revenue lives in Analytics." />
         <Kpi label="D1 Retention" value={fmtPct(kpis.d1.v)} delta={kpis.d1.d} deltaAbs hint="Point-in-time D1 across cohorts old enough to measure." />
       </div>
 
@@ -323,10 +329,16 @@ function Kpi({ label, value, delta, invert, deltaAbs, hint }: {
       <div className="text-xl font-extrabold num tracking-tight">{value}</div>
       <div className="mt-0.5 flex items-center gap-1">
         <DeltaTag value={delta} invert={invert} digits={deltaAbs ? 1 : 0} />
-        <span className="text-2xs text-ink-low">vs prev. week</span>
+        <span className="text-2xs text-ink-low">vs prev. period</span>
       </div>
     </Card>
   )
 }
 
 const sumBy = <T,>(arr: T[], fn: (r: T) => number) => arr.reduce((a, r) => a + fn(r), 0)
+
+const isoShift = (iso: string, days: number): string => {
+  const d = new Date(iso + 'T00:00:00')
+  d.setDate(d.getDate() + days)
+  return d.toISOString().slice(0, 10)
+}

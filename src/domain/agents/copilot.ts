@@ -33,6 +33,7 @@ export function answerQuestion(ctx: AgentContext, q: string): CopilotAnswer {
     (lq.includes(c.channel_id) || c.geos.some((g) => lq.includes(g.toLowerCase()))),
   )
 
+  if (/(level|stuck|funnel|difficulty|dau|active users|session|player|engagement|ad format|ecpm|rewarded|interstitial|banner|app version|\u05e9\u05dc\u05d1|\u05e0\u05ea\u05e7\u05e2|\u05de\u05e9\u05ea\u05de\u05e9\u05d9\u05dd \u05e4\u05e2\u05d9\u05dc\u05d9\u05dd)/.test(lq)) return productAgent(ctx, lq)
   if (/(scale|increase budget|spend more|ramp)/.test(lq)) return scaleAgent(ctx, named?.campaign_id)
   if (/(fatigue|creative|refresh|hook|concept|asset)/.test(lq)) return creativeAgent(ctx)
   if (/(track|attribution|match rate|data (quality|health)|freshness|pipeline|connector)/.test(lq)) return dataAgent(ctx)
@@ -271,6 +272,101 @@ function socialAgent(ctx: AgentContext): CopilotAnswer {
   }
 }
 
+function productAgent(ctx: AgentContext, lq: string): CopilotAnswer {
+  const ds = ctx.ds
+  const daily = ds.product_daily ?? []
+  const funnel = ds.level_funnel ?? []
+  if (daily.length === 0) {
+    return {
+      agent: 'Product Agent',
+      claim: 'Product analytics are not available in this workspace — the live Aego event source is not connected.',
+      evidence: [],
+      confidence: 'low',
+      limitations: 'The simulation source has no in-game event grain; I will not invent product metrics.',
+      next_action: 'Connect the live workspace to unlock DAU, sessions, level funnel and ad economics.',
+    }
+  }
+  const recent = daily.slice(-7)
+  const dau = recent.reduce((s, r) => s + r.dau, 0) / Math.max(1, recent.length)
+  const newShare = recent.reduce((s, r) => s + r.new_users, 0) / Math.max(1, recent.reduce((s, r) => s + r.dau, 0))
+  const adsPerDau = recent.reduce((s, r) => s + r.ad_impressions, 0) / Math.max(1, recent.reduce((s, r) => s + r.dau, 0))
+
+  // Difficulty hotspots (same scoring as the Product screen)
+  const median = [...funnel.map((f) => f.avg_duration_s)].sort((a, b) => a - b)[Math.floor(funnel.length / 2)] ?? 0
+  const hotspots = funnel
+    .map((f, i, arr) => {
+      const prev = i > 0 ? arr[i - 1].users_started : f.users_started
+      const drop = prev > 0 ? 1 - f.users_started / prev : 0
+      const completion = f.users_started > 0 ? f.users_completed / f.users_started : 0
+      return { level: f.level, drop, completion, duration: f.avg_duration_s, reach: f.users_started }
+    })
+    .filter((p) => p.reach >= 50)
+    .sort((a, b) => (b.drop * 3 + (1 - b.completion)) - (a.drop * 3 + (1 - a.completion)))
+    .slice(0, 3)
+
+  // Ad economics
+  const fmtAgg = new Map<string, { imps: number; rev: number }>()
+  for (const r of ds.ad_format_daily ?? []) {
+    const e = fmtAgg.get(r.ad_format) ?? { imps: 0, rev: 0 }
+    e.imps += r.impressions; e.rev += r.revenue_usd
+    fmtAgg.set(r.ad_format, e)
+  }
+  const formats = [...fmtAgg.entries()]
+    .map(([f, e]) => ({ f, ecpm: e.imps > 0 ? (e.rev * 1000) / e.imps : 0, rev: e.rev, imps: e.imps }))
+    .sort((a, b) => b.rev - a.rev)
+
+  const askAds = /(ad format|ecpm|rewarded|interstitial|banner|monetiz)/.test(lq)
+  const askStuck = /(level|stuck|funnel|difficulty|\u05e9\u05dc\u05d1|\u05e0\u05ea\u05e7\u05e2)/.test(lq)
+
+  if (askStuck && hotspots.length > 0) {
+    return {
+      agent: 'Product Agent',
+      claim: `Players churn hardest at ${hotspots.map((h) => `level ${h.level} (−${(h.drop * 100).toFixed(1)}% of reach vs previous level)`).join(', ')}. ` +
+        `These early walls feed directly into D1 retention — fixing them improves UA economics before touching any campaign.`,
+      evidence: hotspots.map((h) => ({
+        label: `Level ${h.level}`,
+        value: `drop −${(h.drop * 100).toFixed(1)}% · completion ${(h.completion * 100).toFixed(0)}% · ${h.duration.toFixed(0)}s avg (median ${median.toFixed(0)}s)`,
+        source: 'Aego level events (all-time funnel)',
+      })),
+      confidence: 'high',
+      limitations: 'Funnel is all-time (all traffic mixes). Drop-off blends difficulty churn with natural session-end points — check solve time to tell them apart.',
+      next_action: 'Open Product → Difficulty hotspots; A/B a tuned version of the worst level via Aego remote config.',
+    }
+  }
+  if (askAds && formats.length > 0) {
+    const best = [...formats].sort((a, b) => b.ecpm - a.ecpm)[0]
+    return {
+      agent: 'Product Agent',
+      claim: `Ad revenue mix: ${formats.map((f) => `${f.f} ${((f.rev / Math.max(0.01, formats.reduce((s, x) => s + x.rev, 0))) * 100).toFixed(0)}%`).join(', ')}. ` +
+        `Highest eCPM is ${best.f} at $${best.ecpm.toFixed(2)} — ` +
+        (best.imps < (formats[0]?.imps ?? 0) ? `it is under-served relative to other formats; adding ${best.f} placements is the highest-leverage move.` : 'and it already carries the volume.'),
+      evidence: formats.map((f) => ({
+        label: f.f,
+        value: `$${f.rev.toFixed(2)} rev · ${f.imps.toLocaleString()} imps · eCPM $${f.ecpm.toFixed(2)}`,
+        source: 'Aego ad revenue events by format',
+      })),
+      confidence: 'high',
+      limitations: 'eCPM varies by geo and network; format-level view blends them.',
+      next_action: 'Product → Ad monetization economics for the daily trend per format.',
+    }
+  }
+  return {
+    agent: 'Product Agent',
+    claim: `Last 7 days: ~${Math.round(dau)} DAU (${(newShare * 100).toFixed(0)}% new — heavily UA-driven), ` +
+      `${adsPerDau.toFixed(1)} ad impressions per DAU. ` +
+      (hotspots.length > 0 ? `Biggest churn wall: level ${hotspots[0].level} (−${(hotspots[0].drop * 100).toFixed(1)}%).` : ''),
+    evidence: [
+      { label: 'DAU (7d avg)', value: String(Math.round(dau)), source: 'Aego snap_users_daily' },
+      { label: 'New-user share', value: `${(newShare * 100).toFixed(0)}%`, source: 'Aego snap_users_daily' },
+      { label: 'Ads / DAU', value: adsPerDau.toFixed(1), source: 'Aego ad events' },
+      ...(hotspots[0] ? [{ label: `Worst level (${hotspots[0].level})`, value: `−${(hotspots[0].drop * 100).toFixed(1)}% drop`, source: 'Level funnel' }] : []),
+    ],
+    confidence: 'high',
+    limitations: 'Product metrics cover all users (paid + organic); campaign-level splits live in the marketing views.',
+    next_action: 'Open the Product screen for retention curve, ad economics and the full funnel.',
+  }
+}
+
 function briefAgent(ctx: AgentContext): CopilotAnswer {
   const pending = ctx.recs.filter((r) => r.approval_status === 'proposed')
   const critical = pending.filter((r) => r.risk_level === 'critical' || r.risk_level === 'high')
@@ -306,4 +402,6 @@ export const SUGGESTED_PROMPTS = [
   'How is store conversion trending?',
   'Any social trends worth testing?',
   'Which campaigns have weak retention?',
+  'Where do players get stuck?',
+  'Which ad format earns best?',
 ]

@@ -91,6 +91,23 @@ interface ProductDailyRow {
   level_completes: number
   ad_impressions: number
   interstitials: number
+  avg_session_min: number
+}
+interface RetentionCurveRow {
+  age: number
+  eligible: number
+  retained: number
+}
+interface AdFormatRow {
+  date: string
+  ad_format: string
+  impressions: number
+  revenue_usd: number
+}
+interface VersionRow {
+  date: string
+  app_version: string
+  dau: number
 }
 interface LevelFunnelRow {
   level: number
@@ -129,6 +146,9 @@ export interface RealData {
   revenueDaily: RevenueDailyRow[]
   productDaily: ProductDailyRow[]
   levelFunnel: LevelFunnelRow[]
+  retentionCurve: RetentionCurveRow[]
+  adFormatDaily: AdFormatRow[]
+  versionDaily: VersionRow[]
 }
 
 async function rest<T>(path: string): Promise<T> {
@@ -142,7 +162,7 @@ async function rest<T>(path: string): Promise<T> {
 
 export async function fetchRealData(): Promise<RealData | null> {
   try {
-    const [campaigns, spend, cohorts, syncs, attribution, campaignRevenue, creatives, creativeSpend, geo, revenueDaily, productDaily, levelFunnel] = await Promise.all([
+    const [campaigns, spend, cohorts, syncs, attribution, campaignRevenue, creatives, creativeSpend, geo, revenueDaily, productDaily, levelFunnel, retentionCurve, adFormatDaily, versionDaily] = await Promise.all([
       rest<CampaignRow[]>('gcc_dim_campaign?select=*&order=start_date.desc'),
       rest<SpendRow[]>('gcc_fact_spend_daily?select=*&order=date'),
       rest<CohortRow[]>('gcc_fact_cohort_daily?select=*&order=cohort_date'),
@@ -155,9 +175,12 @@ export async function fetchRealData(): Promise<RealData | null> {
       rest<RevenueDailyRow[]>('gcc_fact_revenue_daily?select=*&order=date'),
       rest<ProductDailyRow[]>('gcc_fact_product_daily?select=*&order=date'),
       rest<LevelFunnelRow[]>('gcc_fact_level_funnel?select=*&order=level'),
+      rest<RetentionCurveRow[]>('gcc_fact_retention_curve?select=*&order=age'),
+      rest<AdFormatRow[]>('gcc_fact_ad_format_daily?select=*&order=date'),
+      rest<VersionRow[]>('gcc_fact_version_daily?select=*&order=date'),
     ])
     if (campaigns.length === 0) return null
-    return { campaigns, spend, cohorts, syncs, attribution, campaignRevenue, creatives, creativeSpend, geo, revenueDaily, productDaily, levelFunnel }
+    return { campaigns, spend, cohorts, syncs, attribution, campaignRevenue, creatives, creativeSpend, geo, revenueDaily, productDaily, levelFunnel, retentionCurve, adFormatDaily, versionDaily }
   } catch {
     return null // offline / unreachable → simulation fallback
   }
@@ -395,7 +418,11 @@ export function applyRealData(sim: Dataset, real: RealData): Dataset {
       date: r.date, dau: Number(r.dau), new_users: Number(r.new_users), sessions: Number(r.sessions),
       level_starts: Number(r.level_starts), level_completes: Number(r.level_completes),
       ad_impressions: Number(r.ad_impressions), interstitials: Number(r.interstitials),
+      avg_session_min: Number(r.avg_session_min),
     })),
+    retention_curve: real.retentionCurve.map((r) => ({ age: Number(r.age), eligible: Number(r.eligible), retained: Number(r.retained) })),
+    ad_format_daily: real.adFormatDaily.map((r) => ({ date: r.date, ad_format: r.ad_format, impressions: Number(r.impressions), revenue_usd: Number(r.revenue_usd) })),
+    version_daily: real.versionDaily.map((r) => ({ date: r.date, app_version: r.app_version, dau: Number(r.dau) })),
     level_funnel: real.levelFunnel.map((r) => ({
       level: Number(r.level), users_started: Number(r.users_started), users_completed: Number(r.users_completed),
       attempts: Number(r.attempts), avg_duration_s: Number(r.avg_duration_s),
