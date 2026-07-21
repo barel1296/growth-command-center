@@ -4,7 +4,7 @@
 // the same certified facts the decision engine reads (real data when the
 // live connection is up, simulation otherwise).
 import { clsx } from 'clsx'
-import { BarChart3 } from 'lucide-react'
+import { BarChart3, Globe } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { TrendChart } from '@/components/charts'
@@ -60,6 +60,74 @@ export function Analytics() {
   }, [activityRows])
   const hasActivity = (ds.revenue_activity_daily ?? []).length > 0
 
+  // ── Country-filtered geo cube ─────────────────────────────────────────────
+  const { countries, revenueSource } = app
+  const inCountry = (c: string) => countries.length === 0 || countries.includes(c)
+  const inCampaign = (cid: string) =>
+    campaignFilter === 'all' || cid === campaignFilter ||
+    (campaignFilter === 'organic-unattributed' && cid === 'organic')
+  const geoRows = useMemo(() =>
+    (ds.geo_cohort ?? []).filter((r) =>
+      r.cohort_date >= cutoff && r.cohort_date <= cutTo && inCountry(r.country) && inCampaign(r.campaign_id)),
+    [ds, cutoff, cutTo, countries, campaignFilter])
+  const geoAgeRows = useMemo(() =>
+    (ds.geo_cohort_age ?? []).filter((r) =>
+      r.cohort_date >= cutoff && r.cohort_date <= cutTo && inCountry(r.country) && inCampaign(r.campaign_id)),
+    [ds, cutoff, cutTo, countries, campaignFilter])
+  const geoActive = countries.length > 0
+  const hasGeo = (ds.geo_cohort ?? []).length > 0
+  const revOf = (r: { ad_revenue: number; iap_revenue: number }) =>
+    revenueSource === 'ad_iap' ? r.ad_revenue + r.iap_revenue : r.ad_revenue
+
+  // ── Daily ROAS by cohort: cumulative revenue ÷ spend, per cohort age ──────
+  // Each series is one cohort's payback path; the bold line is the weighted
+  // average across cohorts that are old enough to have that age.
+  const roasCurves = useMemo(() => {
+    if (geoAgeRows.length === 0) return null
+    const MAXA = 14
+    const spendByCohort = new Map<string, number>()
+    for (const r of geoRows) spendByCohort.set(r.cohort_date, (spendByCohort.get(r.cohort_date) ?? 0) + r.spend)
+    const revByCohortAge = new Map<string, Map<number, number>>()
+    for (const r of geoAgeRows) {
+      const m = revByCohortAge.get(r.cohort_date) ?? new Map<number, number>()
+      m.set(r.age, (m.get(r.age) ?? 0) + revOf(r))
+      revByCohortAge.set(r.cohort_date, m)
+    }
+    const cohortDates = [...spendByCohort.entries()]
+      .filter(([, sp]) => sp > 0)
+      .map(([d]) => d)
+      .sort()
+      .slice(-8) // most recent 8 spending cohorts stay readable
+    if (cohortDates.length === 0) return null
+    const maxAgeOf = (d: string) => daysBetween(d, isoDaysAgo(0))
+    const data = Array.from({ length: MAXA + 1 }, (_, age) => {
+      const row: Record<string, string | number | null> = { date: `D${age}` }
+      let wRev = 0, wSpend = 0
+      for (const d of cohortDates) {
+        if (maxAgeOf(d) < age) { row[d] = null; continue }
+        const sp = spendByCohort.get(d) ?? 0
+        const m = revByCohortAge.get(d)
+        let cum = 0
+        for (let a = 0; a <= age; a++) cum += m?.get(a) ?? 0
+        row[d] = sp > 0 ? Number((cum / sp).toFixed(3)) : null
+        if (sp > 0) { wRev += cum; wSpend += sp }
+      }
+      row['avg'] = wSpend > 0 ? Number((wRev / wSpend).toFixed(3)) : null
+      return row
+    })
+    const palette = ['#5e8dff', '#34d399', '#c084fc', '#fbbf24', '#f87171', '#60a5fa', '#8fb4ff', '#a78bfa']
+    return {
+      data,
+      series: [
+        ...cohortDates.map((d, i) => ({ key: d, name: d.slice(5), color: palette[i % palette.length] })),
+        { key: 'avg', name: 'Weighted avg', color: '#eef2ff' },
+      ],
+      cohortCount: cohortDates.length,
+    }
+  }, [geoAgeRows, geoRows, revenueSource])
+
+  const iapAvailable = (ds.geo_cohort ?? []).some((r) => r.iap_revenue > 0)
+
   const cohorts = useMemo(() =>
     ds.cohorts.filter((c) => selectedIds.has(c.campaign_id) && c.cohort_date >= cutoff && c.cohort_date <= cutTo),
     [ds, campaignFilter, cutoff, cutTo])
@@ -82,6 +150,27 @@ export function Analytics() {
     roas: number
   }
   const cohortTable: CohortRow[] = useMemo(() => {
+    // With a country filter on, the geo cube is the source (it carries country);
+    // otherwise the full cohort facts are used.
+    if (geoActive && hasGeo) {
+      const byDate = new Map<string, { installs: number; spend: number; rev: number }>()
+      for (const r of geoRows) {
+        const e = byDate.get(r.cohort_date) ?? { installs: 0, spend: 0, rev: 0 }
+        e.installs += r.installs; e.spend += r.spend; e.rev += revOf(r)
+        byDate.set(r.cohort_date, e)
+      }
+      return [...byDate.entries()].map(([date, e]) => ({
+        date,
+        age: daysBetween(date, isoDaysAgo(0)),
+        installs: e.installs,
+        spend: e.spend,
+        cpi: safe(e.spend, e.installs),
+        d1: null, d3: null, d7: null, // retention has no country grain (product-level source)
+        revenue: e.rev,
+        rpi: safe(e.rev, e.installs),
+        roas: e.spend > 0 ? e.rev / e.spend : NaN,
+      })).sort((a, b) => b.date.localeCompare(a.date))
+    }
     const byDate = new Map<string, FactCohort[]>()
     for (const c of cohorts) byDate.set(c.cohort_date, [...(byDate.get(c.cohort_date) ?? []), c])
     const spendByDate = new Map<string, number>()
@@ -106,7 +195,7 @@ export function Analytics() {
         roas: spend > 0 ? revenue / spend : NaN,
       }
     }).sort((a, b) => b.date.localeCompare(a.date))
-  }, [cohorts, spendRows, revenueMode, activityByDate])
+  }, [cohorts, spendRows, revenueMode, activityByDate, geoActive, hasGeo, geoRows, revenueSource])
 
   // ── Retention curve per campaign (D1/D3/D7, maturity-eligible) ─────────────
   const retentionCurves = useMemo(() => {
@@ -335,7 +424,67 @@ export function Analytics() {
     <div className="animate-fade-in">
       <Header campaignFilter={campaignFilter} setCampaignFilter={setCampaignFilter} campaigns={productCampaigns} />
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 mt-4 mb-4">
+      {geoActive && (
+        <div className="card border-brand-400/30 px-4 py-2.5 mt-4 flex items-center gap-2.5 text-[13px]">
+          <Globe size={14} className="text-brand-300 shrink-0" />
+          <span className="text-ink-mid">
+            Filtered to <strong className="text-ink-hi">{countries.join(', ')}</strong>. Installs, spend and revenue are
+            country-exact; retention columns are product-level and blank out under a country filter.
+          </span>
+        </div>
+      )}
+
+      {/* Daily ROAS by cohort */}
+      <Card className="p-4 mt-4 mb-4">
+        <SectionTitle
+          title="Daily ROAS by cohort"
+          hint="Each line is one install-day cohort: cumulative attributed revenue ÷ that cohort's spend, day by day since install. Lines stop where the cohort runs out of age. The white line is the spend-weighted average — that is your real payback curve."
+          right={
+            <div className="flex items-center gap-2 flex-wrap justify-end">
+              <div className="flex items-center gap-1 bg-surface-2 border border-line rounded-lg p-0.5">
+                {(['ad', 'ad_iap'] as const).map((src) => (
+                  <button
+                    key={src}
+                    onClick={() => app.setRevenueSource(src)}
+                    disabled={src === 'ad_iap' && !iapAvailable}
+                    title={src === 'ad_iap' && !iapAvailable ? 'No in-app purchases in this slice' : undefined}
+                    className={clsx(
+                      'text-2xs font-bold uppercase tracking-wide px-2.5 py-1 rounded-md transition-colors disabled:opacity-40',
+                      revenueSource === src ? 'bg-brand-500 text-white' : 'text-ink-mid hover:text-ink-hi',
+                    )}
+                  >
+                    {src === 'ad' ? 'Ad only' : 'Ad + IAP'}
+                  </button>
+                ))}
+              </div>
+            </div>
+          }
+        />
+        {roasCurves === null ? (
+          <p className="text-[13px] text-ink-low py-10 text-center">
+            No spending cohorts in this slice. Widen the date range, or clear the country filter.
+          </p>
+        ) : (
+          <>
+            <TrendChart
+              data={roasCurves.data}
+              series={roasCurves.series}
+              height={260}
+              fmt={(v) => fmtX(v)}
+              yFmt={(v) => `${v}x`}
+            />
+            <p className="text-2xs text-ink-low mt-2 leading-relaxed">
+              Showing the {roasCurves.cohortCount} most recent spending cohorts
+              {geoActive && <> · countries: {countries.join(', ')}</>}
+              {' · '}revenue: {revenueSource === 'ad_iap' ? 'ad + in-app purchases' : 'ad only'}.
+              A cohort crossing 1.0x has paid back. Curves flatten as cohorts mature — the slope after D3 is what
+              separates a profitable cohort from one that merely started well.
+            </p>
+          </>
+        )}
+      </Card>
+
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 mb-4">
         {/* Retention curves */}
         <Card className="p-4">
           <SectionTitle title="Retention curves" hint="Point-in-time D1/D3/D7 per campaign — only cohorts old enough to measure are counted (up to 5 campaigns shown)." />

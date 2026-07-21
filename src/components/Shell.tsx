@@ -13,6 +13,7 @@ import { ROLE_LABELS } from '@/domain/config'
 import { Avatar } from './ui'
 import { DateRangePicker } from './DateRangePicker'
 import { RefreshButton } from './RefreshButton'
+import { CountryFilter } from './CountryFilter'
 
 const NAV = [
   { to: '/', label: 'Command Center', icon: LayoutDashboard, end: true },
@@ -138,6 +139,7 @@ export function Shell({ children }: { children: ReactNode }) {
 
           <div className="flex-1" />
 
+          <CountryFilter />
           <DateRangePicker />
           <RefreshButton />
 

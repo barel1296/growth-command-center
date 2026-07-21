@@ -31,6 +31,9 @@ interface AppState {
   refreshing: boolean
   lastRefreshedAt: number | null
   dateRange: { from: string; to: string }
+  // Empty array = all countries. Persisted like the date range.
+  countries: string[]
+  revenueSource: 'ad' | 'ad_iap'
   copilotMessages: CopilotMessage[]
   copilotThinking: boolean
   metricsCache: Map<string, CampaignMetrics>
@@ -44,6 +47,8 @@ interface AppState {
   hasPerm: (action: PermAction) => boolean
   switchUser: (userId: string) => void
   setDateRange: (from: string, to: string) => void
+  setCountries: (c: string[]) => void
+  setRevenueSource: (s: 'ad' | 'ad_iap') => void
   campaignMetrics: (campaignId: string) => CampaignMetrics | null
 
   decideRecommendation: (recId: string, decision: 'approved' | 'rejected', note: string) => void
@@ -82,6 +87,8 @@ export const useApp = create<AppState>((set, get) => ({
   refreshing: false,
   lastRefreshedAt: null,
   dateRange: loadDateRange(),
+  countries: loadJson<string[]>('gcc.v2.countries', []),
+  revenueSource: loadJson<'ad' | 'ad_iap'>('gcc.v2.revenueSource', 'ad_iap'),
   copilotMessages: [],
   copilotThinking: false,
   metricsCache: new Map(),
@@ -190,6 +197,16 @@ export const useApp = create<AppState>((set, get) => ({
     if (!from || !to || from > to) return
     set({ dateRange: { from, to } })
     try { localStorage.setItem('gcc.v2.dateRange', JSON.stringify({ from, to })) } catch { /* ignore */ }
+  },
+
+  setCountries: (c) => {
+    set({ countries: c })
+    try { localStorage.setItem('gcc.v2.countries', JSON.stringify(c)) } catch { /* ignore */ }
+  },
+
+  setRevenueSource: (src) => {
+    set({ revenueSource: src })
+    try { localStorage.setItem('gcc.v2.revenueSource', JSON.stringify(src)) } catch { /* ignore */ }
   },
 
   switchUser: (userId) => {
@@ -509,6 +526,15 @@ export const useApp = create<AppState>((set, get) => ({
     api.persistAudit(audit)
   },
 }))
+
+function loadJson<T>(key: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(key)
+    return raw ? (JSON.parse(raw) as T) : fallback
+  } catch {
+    return fallback
+  }
+}
 
 function loadDateRange(): { from: string; to: string } {
   const today = new Date().toISOString().slice(0, 10)

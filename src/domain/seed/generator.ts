@@ -44,6 +44,9 @@ export interface Dataset {
   retention_curve?: { age: number; eligible: number; retained: number }[]
   // Per-cohort DAILY retention (the retention triangle) — exact, product-level
   cohort_retention?: { cohort_date: string; age: number; installs: number; retained: number }[]
+  // Geo cube — powers country filtering across every analytic surface
+  geo_cohort?: { cohort_date: string; country: string; campaign_id: string; installs: number; spend: number; ad_revenue: number; iap_revenue: number; payers: number }[]
+  geo_cohort_age?: { cohort_date: string; country: string; campaign_id: string; age: number; ad_revenue: number; iap_revenue: number }[]
   ad_format_daily?: { date: string; ad_format: string; impressions: number; revenue_usd: number }[]
   version_daily?: { date: string; app_version: string; dau: number }[]
 }

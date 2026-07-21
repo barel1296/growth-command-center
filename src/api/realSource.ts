@@ -127,6 +127,24 @@ interface LevelFunnelRow {
   attempts: number
   avg_duration_s: number
 }
+interface GeoCohortRow {
+  cohort_date: string
+  country: string
+  campaign_id: string
+  installs: number
+  spend: number
+  ad_revenue: number
+  iap_revenue: number
+  payers: number
+}
+interface GeoCohortAgeRow {
+  cohort_date: string
+  country: string
+  campaign_id: string
+  age: number
+  ad_revenue: number
+  iap_revenue: number
+}
 export interface GeoRow {
   date: string
   country: string
@@ -160,6 +178,8 @@ export interface RealData {
   levelFunnel: LevelFunnelRow[]
   retentionCurve: RetentionCurveRow[]
   cohortRetention: CohortRetentionRow[]
+  geoCohort: GeoCohortRow[]
+  geoCohortAge: GeoCohortAgeRow[]
   adFormatDaily: AdFormatRow[]
   versionDaily: VersionRow[]
 }
@@ -175,7 +195,7 @@ async function rest<T>(path: string): Promise<T> {
 
 export async function fetchRealData(): Promise<RealData | null> {
   try {
-    const [campaigns, spend, cohorts, syncs, attribution, campaignRevenue, creatives, creativeSpend, geo, revenueDaily, productDaily, levelFunnel, retentionCurve, adFormatDaily, versionDaily, revenueActivity, cohortRetention] = await Promise.all([
+    const [campaigns, spend, cohorts, syncs, attribution, campaignRevenue, creatives, creativeSpend, geo, revenueDaily, productDaily, levelFunnel, retentionCurve, adFormatDaily, versionDaily, revenueActivity, cohortRetention, geoCohort, geoCohortAge] = await Promise.all([
       rest<CampaignRow[]>('gcc_dim_campaign?select=*&order=start_date.desc'),
       rest<SpendRow[]>('gcc_fact_spend_daily?select=*&order=date'),
       rest<CohortRow[]>('gcc_fact_cohort_daily?select=*&order=cohort_date'),
@@ -193,9 +213,11 @@ export async function fetchRealData(): Promise<RealData | null> {
       rest<VersionRow[]>('gcc_fact_version_daily?select=*&order=date'),
       rest<RevenueActivityRow[]>('gcc_fact_revenue_activity_daily?select=*&order=date'),
       rest<CohortRetentionRow[]>('gcc_fact_cohort_retention?select=*&order=cohort_date'),
+      rest<GeoCohortRow[]>('gcc_fact_geo_cohort?select=*&order=cohort_date'),
+      rest<GeoCohortAgeRow[]>('gcc_fact_geo_cohort_age?select=*&order=cohort_date'),
     ])
     if (campaigns.length === 0) return null
-    return { campaigns, spend, cohorts, syncs, attribution, campaignRevenue, creatives, creativeSpend, geo, revenueDaily, productDaily, levelFunnel, retentionCurve, adFormatDaily, versionDaily, revenueActivity, cohortRetention }
+    return { campaigns, spend, cohorts, syncs, attribution, campaignRevenue, creatives, creativeSpend, geo, revenueDaily, productDaily, levelFunnel, retentionCurve, adFormatDaily, versionDaily, revenueActivity, cohortRetention, geoCohort, geoCohortAge }
   } catch {
     return null // offline / unreachable → simulation fallback
   }
@@ -429,6 +451,15 @@ export function applyRealData(sim: Dataset, real: RealData): Dataset {
     // Calendar-day revenue truth (Aego) — used by KPIs/charts; cohort curves
     // stay AppsFlyer-attributed for per-campaign ROAS.
     revenue_daily: real.revenueDaily.map((r) => ({ date: r.date, revenue_usd: Number(r.revenue_usd) })),
+    geo_cohort: real.geoCohort.map((r) => ({
+      cohort_date: r.cohort_date, country: r.country, campaign_id: r.campaign_id,
+      installs: Number(r.installs), spend: Number(r.spend),
+      ad_revenue: Number(r.ad_revenue), iap_revenue: Number(r.iap_revenue), payers: Number(r.payers),
+    })),
+    geo_cohort_age: real.geoCohortAge.map((r) => ({
+      cohort_date: r.cohort_date, country: r.country, campaign_id: r.campaign_id,
+      age: Number(r.age), ad_revenue: Number(r.ad_revenue), iap_revenue: Number(r.iap_revenue),
+    })),
     cohort_retention: real.cohortRetention.map((r) => ({
       cohort_date: r.cohort_date, age: Number(r.age), installs: Number(r.installs), retained: Number(r.retained),
     })),
