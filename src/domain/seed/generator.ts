@@ -33,6 +33,9 @@ export interface Dataset {
   // Calendar-day revenue truth (live source only); when absent it is derived
   // from cohort curves (cohort_date + age = calendar day)
   revenue_daily?: { date: string; revenue_usd: number }[]
+  // Product analytics facts (live Aego source only)
+  product_daily?: { date: string; dau: number; new_users: number; sessions: number; level_starts: number; level_completes: number; ad_impressions: number; interstitials: number }[]
+  level_funnel?: { level: number; users_started: number; users_completed: number; attempts: number; avg_duration_s: number }[]
 }
 
 const WINDOW_DAYS = 60

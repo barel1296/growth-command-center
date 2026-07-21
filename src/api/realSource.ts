@@ -82,6 +82,23 @@ interface RevenueDailyRow {
   date: string
   revenue_usd: number
 }
+interface ProductDailyRow {
+  date: string
+  dau: number
+  new_users: number
+  sessions: number
+  level_starts: number
+  level_completes: number
+  ad_impressions: number
+  interstitials: number
+}
+interface LevelFunnelRow {
+  level: number
+  users_started: number
+  users_completed: number
+  attempts: number
+  avg_duration_s: number
+}
 export interface GeoRow {
   date: string
   country: string
@@ -110,6 +127,8 @@ export interface RealData {
   creativeSpend: CreativeSpendRow[]
   geo: GeoRow[]
   revenueDaily: RevenueDailyRow[]
+  productDaily: ProductDailyRow[]
+  levelFunnel: LevelFunnelRow[]
 }
 
 async function rest<T>(path: string): Promise<T> {
@@ -123,7 +142,7 @@ async function rest<T>(path: string): Promise<T> {
 
 export async function fetchRealData(): Promise<RealData | null> {
   try {
-    const [campaigns, spend, cohorts, syncs, attribution, campaignRevenue, creatives, creativeSpend, geo, revenueDaily] = await Promise.all([
+    const [campaigns, spend, cohorts, syncs, attribution, campaignRevenue, creatives, creativeSpend, geo, revenueDaily, productDaily, levelFunnel] = await Promise.all([
       rest<CampaignRow[]>('gcc_dim_campaign?select=*&order=start_date.desc'),
       rest<SpendRow[]>('gcc_fact_spend_daily?select=*&order=date'),
       rest<CohortRow[]>('gcc_fact_cohort_daily?select=*&order=cohort_date'),
@@ -134,9 +153,11 @@ export async function fetchRealData(): Promise<RealData | null> {
       rest<CreativeSpendRow[]>('gcc_fact_spend_creative_daily?select=*&order=date'),
       rest<GeoRow[]>('gcc_fact_geo_daily?select=*&order=date'),
       rest<RevenueDailyRow[]>('gcc_fact_revenue_daily?select=*&order=date'),
+      rest<ProductDailyRow[]>('gcc_fact_product_daily?select=*&order=date'),
+      rest<LevelFunnelRow[]>('gcc_fact_level_funnel?select=*&order=level'),
     ])
     if (campaigns.length === 0) return null
-    return { campaigns, spend, cohorts, syncs, attribution, campaignRevenue, creatives, creativeSpend, geo, revenueDaily }
+    return { campaigns, spend, cohorts, syncs, attribution, campaignRevenue, creatives, creativeSpend, geo, revenueDaily, productDaily, levelFunnel }
   } catch {
     return null // offline / unreachable → simulation fallback
   }
@@ -370,6 +391,15 @@ export function applyRealData(sim: Dataset, real: RealData): Dataset {
     // Calendar-day revenue truth (Aego) — used by KPIs/charts; cohort curves
     // stay AppsFlyer-attributed for per-campaign ROAS.
     revenue_daily: real.revenueDaily.map((r) => ({ date: r.date, revenue_usd: Number(r.revenue_usd) })),
+    product_daily: real.productDaily.map((r) => ({
+      date: r.date, dau: Number(r.dau), new_users: Number(r.new_users), sessions: Number(r.sessions),
+      level_starts: Number(r.level_starts), level_completes: Number(r.level_completes),
+      ad_impressions: Number(r.ad_impressions), interstitials: Number(r.interstitials),
+    })),
+    level_funnel: real.levelFunnel.map((r) => ({
+      level: Number(r.level), users_started: Number(r.users_started), users_completed: Number(r.users_completed),
+      attempts: Number(r.attempts), avg_duration_s: Number(r.avg_duration_s),
+    })),
   }
 }
 
